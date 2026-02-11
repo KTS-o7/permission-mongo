@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/permission-mongo/permission-mongo/pkg/metrics"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -243,19 +244,25 @@ func (c *RedisCache) Ping(ctx context.Context) error {
 // Get retrieves a value by key.
 // Returns ErrCacheMiss if the key does not exist.
 func (c *RedisCache) Get(ctx context.Context, key string) ([]byte, error) {
+	start := time.Now()
 	result, err := c.client.Get(ctx, c.key(key)).Bytes()
+	metrics.CacheOperationDuration.WithLabelValues("get").Observe(time.Since(start).Seconds())
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			metrics.CacheMisses.WithLabelValues("generic").Inc()
 			return nil, ErrCacheMiss
 		}
 		return nil, fmt.Errorf("redis get failed: %w", err)
 	}
+	metrics.CacheHits.WithLabelValues("generic").Inc()
 	return result, nil
 }
 
 // Set stores a value with the given TTL.
 func (c *RedisCache) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	start := time.Now()
 	err := c.client.Set(ctx, c.key(key), value, ttl).Err()
+	metrics.CacheOperationDuration.WithLabelValues("set").Observe(time.Since(start).Seconds())
 	if err != nil {
 		return fmt.Errorf("redis set failed: %w", err)
 	}
@@ -296,10 +303,13 @@ func (c *RedisCache) Exists(ctx context.Context, key string) (bool, error) {
 // GetPolicy retrieves a cached compiled policy for a tenant.
 // Returns nil (not error) on cache miss.
 func (c *RedisCache) GetPolicy(ctx context.Context, tenantID string) (*CompiledPolicy, error) {
+	start := time.Now()
 	key := fmt.Sprintf(keyPolicyCompiled, tenantID)
 	data, err := c.client.Get(ctx, c.key(key)).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			metrics.CacheOperationDuration.WithLabelValues("get_policy").Observe(time.Since(start).Seconds())
+			metrics.CacheMisses.WithLabelValues("policy").Inc()
 			return nil, nil // Cache miss, not an error
 		}
 		return nil, fmt.Errorf("failed to get policy: %w", err)
@@ -310,11 +320,18 @@ func (c *RedisCache) GetPolicy(ctx context.Context, tenantID string) (*CompiledP
 		return nil, fmt.Errorf("failed to unmarshal policy: %w", err)
 	}
 
+	metrics.CacheOperationDuration.WithLabelValues("get_policy").Observe(time.Since(start).Seconds())
+	metrics.CacheHits.WithLabelValues("policy").Inc()
 	return &policy, nil
 }
 
 // SetPolicy caches a compiled policy for a tenant.
 func (c *RedisCache) SetPolicy(ctx context.Context, tenantID string, policy *CompiledPolicy, ttl time.Duration) error {
+	start := time.Now()
+	defer func() {
+		metrics.CacheOperationDuration.WithLabelValues("set_policy").Observe(time.Since(start).Seconds())
+	}()
+
 	if policy == nil {
 		return fmt.Errorf("policy cannot be nil")
 	}
@@ -371,10 +388,13 @@ func (c *RedisCache) GetPolicyVersion(ctx context.Context, tenantID string) (str
 // GetSubordinates retrieves cached subordinates for a user.
 // Returns nil (not error) on cache miss.
 func (c *RedisCache) GetSubordinates(ctx context.Context, tenantID, userID string) ([]string, error) {
+	start := time.Now()
 	key := fmt.Sprintf(keyHierSubs, tenantID, userID)
 	data, err := c.client.Get(ctx, c.key(key)).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			metrics.CacheOperationDuration.WithLabelValues("get_subordinates").Observe(time.Since(start).Seconds())
+			metrics.CacheMisses.WithLabelValues("hierarchy").Inc()
 			return nil, nil // Cache miss
 		}
 		return nil, fmt.Errorf("failed to get subordinates: %w", err)
@@ -385,11 +405,18 @@ func (c *RedisCache) GetSubordinates(ctx context.Context, tenantID, userID strin
 		return nil, fmt.Errorf("failed to unmarshal subordinates: %w", err)
 	}
 
+	metrics.CacheOperationDuration.WithLabelValues("get_subordinates").Observe(time.Since(start).Seconds())
+	metrics.CacheHits.WithLabelValues("hierarchy").Inc()
 	return subs, nil
 }
 
 // SetSubordinates caches subordinates for a user.
 func (c *RedisCache) SetSubordinates(ctx context.Context, tenantID, userID string, subs []string, ttl time.Duration) error {
+	start := time.Now()
+	defer func() {
+		metrics.CacheOperationDuration.WithLabelValues("set_subordinates").Observe(time.Since(start).Seconds())
+	}()
+
 	data, err := json.Marshal(subs)
 	if err != nil {
 		return fmt.Errorf("failed to marshal subordinates: %w", err)
@@ -405,10 +432,13 @@ func (c *RedisCache) SetSubordinates(ctx context.Context, tenantID, userID strin
 // GetDirectReports retrieves cached direct reports for a user.
 // Returns nil (not error) on cache miss.
 func (c *RedisCache) GetDirectReports(ctx context.Context, tenantID, userID string) ([]string, error) {
+	start := time.Now()
 	key := fmt.Sprintf(keyHierDirect, tenantID, userID)
 	data, err := c.client.Get(ctx, c.key(key)).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			metrics.CacheOperationDuration.WithLabelValues("get_direct_reports").Observe(time.Since(start).Seconds())
+			metrics.CacheMisses.WithLabelValues("hierarchy").Inc()
 			return nil, nil // Cache miss
 		}
 		return nil, fmt.Errorf("failed to get direct reports: %w", err)
@@ -419,11 +449,18 @@ func (c *RedisCache) GetDirectReports(ctx context.Context, tenantID, userID stri
 		return nil, fmt.Errorf("failed to unmarshal direct reports: %w", err)
 	}
 
+	metrics.CacheOperationDuration.WithLabelValues("get_direct_reports").Observe(time.Since(start).Seconds())
+	metrics.CacheHits.WithLabelValues("hierarchy").Inc()
 	return reports, nil
 }
 
 // SetDirectReports caches direct reports for a user.
 func (c *RedisCache) SetDirectReports(ctx context.Context, tenantID, userID string, reports []string, ttl time.Duration) error {
+	start := time.Now()
+	defer func() {
+		metrics.CacheOperationDuration.WithLabelValues("set_direct_reports").Observe(time.Since(start).Seconds())
+	}()
+
 	data, err := json.Marshal(reports)
 	if err != nil {
 		return fmt.Errorf("failed to marshal direct reports: %w", err)
@@ -439,10 +476,13 @@ func (c *RedisCache) SetDirectReports(ctx context.Context, tenantID, userID stri
 // GetAncestors retrieves cached ancestors for a user.
 // Returns nil (not error) on cache miss.
 func (c *RedisCache) GetAncestors(ctx context.Context, tenantID, userID string) ([]string, error) {
+	start := time.Now()
 	key := fmt.Sprintf(keyHierAncestors, tenantID, userID)
 	data, err := c.client.Get(ctx, c.key(key)).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			metrics.CacheOperationDuration.WithLabelValues("get_ancestors").Observe(time.Since(start).Seconds())
+			metrics.CacheMisses.WithLabelValues("hierarchy").Inc()
 			return nil, nil // Cache miss
 		}
 		return nil, fmt.Errorf("failed to get ancestors: %w", err)
@@ -453,11 +493,18 @@ func (c *RedisCache) GetAncestors(ctx context.Context, tenantID, userID string) 
 		return nil, fmt.Errorf("failed to unmarshal ancestors: %w", err)
 	}
 
+	metrics.CacheOperationDuration.WithLabelValues("get_ancestors").Observe(time.Since(start).Seconds())
+	metrics.CacheHits.WithLabelValues("hierarchy").Inc()
 	return ancestors, nil
 }
 
 // SetAncestors caches ancestors for a user.
 func (c *RedisCache) SetAncestors(ctx context.Context, tenantID, userID string, ancestors []string, ttl time.Duration) error {
+	start := time.Now()
+	defer func() {
+		metrics.CacheOperationDuration.WithLabelValues("set_ancestors").Observe(time.Since(start).Seconds())
+	}()
+
 	data, err := json.Marshal(ancestors)
 	if err != nil {
 		return fmt.Errorf("failed to marshal ancestors: %w", err)
@@ -509,9 +556,12 @@ func (c *RedisCache) InvalidateUserHierarchy(ctx context.Context, tenantID, user
 // GetSchema retrieves the cached compiled schema.
 // Returns nil (not error) on cache miss.
 func (c *RedisCache) GetSchema(ctx context.Context) (*CompiledSchema, error) {
+	start := time.Now()
 	data, err := c.client.Get(ctx, c.key(keySchemaCompiled)).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			metrics.CacheOperationDuration.WithLabelValues("get_schema").Observe(time.Since(start).Seconds())
+			metrics.CacheMisses.WithLabelValues("schema").Inc()
 			return nil, nil // Cache miss
 		}
 		return nil, fmt.Errorf("failed to get schema: %w", err)
@@ -522,11 +572,18 @@ func (c *RedisCache) GetSchema(ctx context.Context) (*CompiledSchema, error) {
 		return nil, fmt.Errorf("failed to unmarshal schema: %w", err)
 	}
 
+	metrics.CacheOperationDuration.WithLabelValues("get_schema").Observe(time.Since(start).Seconds())
+	metrics.CacheHits.WithLabelValues("schema").Inc()
 	return &schema, nil
 }
 
 // SetSchema caches a compiled schema.
 func (c *RedisCache) SetSchema(ctx context.Context, schema *CompiledSchema, ttl time.Duration) error {
+	start := time.Now()
+	defer func() {
+		metrics.CacheOperationDuration.WithLabelValues("set_schema").Observe(time.Since(start).Seconds())
+	}()
+
 	if schema == nil {
 		return fmt.Errorf("schema cannot be nil")
 	}

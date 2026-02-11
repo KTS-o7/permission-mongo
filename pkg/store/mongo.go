@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/permission-mongo/permission-mongo/pkg/metrics"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -136,7 +137,10 @@ func (s *MongoStore) Ping(ctx context.Context) error {
 // Create inserts a new document into the specified collection.
 // Returns the inserted document's ID as a string.
 func (s *MongoStore) Create(ctx context.Context, collection string, doc map[string]interface{}) (string, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "insert").Inc()
 		return "", ErrNotConnected
 	}
 
@@ -152,20 +156,29 @@ func (s *MongoStore) Create(ctx context.Context, collection string, doc map[stri
 
 	result, err := s.database.Collection(collection).InsertOne(ctx, doc)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "insert").Inc()
 		return "", fmt.Errorf("failed to insert document: %w", err)
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "insert").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "insert").Observe(duration)
 
 	return objectIDToString(result.InsertedID)
 }
 
 // Get retrieves a document by its ID from the specified collection.
 func (s *MongoStore) Get(ctx context.Context, collection string, id string) (map[string]interface{}, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "find_one").Inc()
 		return nil, ErrNotConnected
 	}
 
 	objectID, err := primitive.ObjectIDFromHex(id)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "find_one").Inc()
 		return nil, ErrInvalidID
 	}
 
@@ -173,25 +186,35 @@ func (s *MongoStore) Get(ctx context.Context, collection string, id string) (map
 	err = s.database.Collection(collection).FindOne(ctx, bson.M{"_id": objectID}).Decode(&result)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
+			metrics.MongoErrors.WithLabelValues(collection, "find_one").Inc()
 			return nil, ErrNotFound
 		}
+		metrics.MongoErrors.WithLabelValues(collection, "find_one").Inc()
 		return nil, fmt.Errorf("failed to get document: %w", err)
 	}
 
 	// Convert ObjectId to string for the _id field
 	normalizeDocument(result)
 
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "find_one").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "find_one").Observe(duration)
+
 	return result, nil
 }
 
 // Update updates a document by its ID in the specified collection.
 func (s *MongoStore) Update(ctx context.Context, collection string, id string, doc map[string]interface{}) error {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "update").Inc()
 		return ErrNotConnected
 	}
 
 	objectID, err := primitive.ObjectIDFromHex(id)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "update").Inc()
 		return ErrInvalidID
 	}
 
@@ -204,35 +227,51 @@ func (s *MongoStore) Update(ctx context.Context, collection string, id string, d
 	update := bson.M{"$set": doc}
 	result, err := s.database.Collection(collection).UpdateOne(ctx, bson.M{"_id": objectID}, update)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "update").Inc()
 		return fmt.Errorf("failed to update document: %w", err)
 	}
 
 	if result.MatchedCount == 0 {
+		metrics.MongoErrors.WithLabelValues(collection, "update").Inc()
 		return ErrNotFound
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "update").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "update").Observe(duration)
 
 	return nil
 }
 
 // Delete removes a document by its ID from the specified collection.
 func (s *MongoStore) Delete(ctx context.Context, collection string, id string) error {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "delete").Inc()
 		return ErrNotConnected
 	}
 
 	objectID, err := primitive.ObjectIDFromHex(id)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "delete").Inc()
 		return ErrInvalidID
 	}
 
 	result, err := s.database.Collection(collection).DeleteOne(ctx, bson.M{"_id": objectID})
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "delete").Inc()
 		return fmt.Errorf("failed to delete document: %w", err)
 	}
 
 	if result.DeletedCount == 0 {
+		metrics.MongoErrors.WithLabelValues(collection, "delete").Inc()
 		return ErrNotFound
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "delete").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "delete").Observe(duration)
 
 	return nil
 }
@@ -241,7 +280,10 @@ func (s *MongoStore) Delete(ctx context.Context, collection string, id string) e
 // This is a lightweight version that accepts []interface{} directly without
 // adding timestamps or generating IDs - suitable for audit logs.
 func (s *MongoStore) InsertMany(ctx context.Context, collection string, docs []interface{}) error {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "insert_many").Inc()
 		return ErrNotConnected
 	}
 
@@ -251,8 +293,13 @@ func (s *MongoStore) InsertMany(ctx context.Context, collection string, docs []i
 
 	_, err := s.database.Collection(collection).InsertMany(ctx, docs)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "insert_many").Inc()
 		return fmt.Errorf("failed to insert documents: %w", err)
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "insert_many").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "insert_many").Observe(duration)
 
 	return nil
 }
@@ -260,7 +307,10 @@ func (s *MongoStore) InsertMany(ctx context.Context, collection string, docs []i
 // CreateMany inserts multiple documents into the specified collection.
 // Returns the inserted document IDs as strings.
 func (s *MongoStore) CreateMany(ctx context.Context, collection string, docs []map[string]interface{}) ([]string, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "insert_many").Inc()
 		return nil, ErrNotConnected
 	}
 
@@ -286,6 +336,7 @@ func (s *MongoStore) CreateMany(ctx context.Context, collection string, docs []m
 
 	result, err := s.database.Collection(collection).InsertMany(ctx, documents)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "insert_many").Inc()
 		return nil, fmt.Errorf("failed to insert documents: %w", err)
 	}
 
@@ -293,10 +344,15 @@ func (s *MongoStore) CreateMany(ctx context.Context, collection string, docs []m
 	for i, id := range result.InsertedIDs {
 		idStr, err := objectIDToString(id)
 		if err != nil {
+			metrics.MongoErrors.WithLabelValues(collection, "insert_many").Inc()
 			return nil, fmt.Errorf("failed to convert inserted ID: %w", err)
 		}
 		ids[i] = idStr
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "insert_many").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "insert_many").Observe(duration)
 
 	return ids, nil
 }
@@ -304,7 +360,10 @@ func (s *MongoStore) CreateMany(ctx context.Context, collection string, docs []m
 // UpdateMany updates multiple documents matching the filter in the specified collection.
 // Returns the number of documents modified.
 func (s *MongoStore) UpdateMany(ctx context.Context, collection string, filter bson.M, update bson.M) (int64, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "update_many").Inc()
 		return 0, ErrNotConnected
 	}
 
@@ -319,8 +378,13 @@ func (s *MongoStore) UpdateMany(ctx context.Context, collection string, filter b
 
 	result, err := s.database.Collection(collection).UpdateMany(ctx, filter, update)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "update_many").Inc()
 		return 0, fmt.Errorf("failed to update documents: %w", err)
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "update_many").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "update_many").Observe(duration)
 
 	return result.ModifiedCount, nil
 }
@@ -328,21 +392,32 @@ func (s *MongoStore) UpdateMany(ctx context.Context, collection string, filter b
 // DeleteMany removes multiple documents matching the filter from the specified collection.
 // Returns the number of documents deleted.
 func (s *MongoStore) DeleteMany(ctx context.Context, collection string, filter bson.M) (int64, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "delete_many").Inc()
 		return 0, ErrNotConnected
 	}
 
 	result, err := s.database.Collection(collection).DeleteMany(ctx, filter)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "delete_many").Inc()
 		return 0, fmt.Errorf("failed to delete documents: %w", err)
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "delete_many").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "delete_many").Observe(duration)
 
 	return result.DeletedCount, nil
 }
 
 // Find retrieves documents matching the filter from the specified collection.
 func (s *MongoStore) Find(ctx context.Context, collection string, filter bson.M, opts *FindOptions) ([]map[string]interface{}, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "find").Inc()
 		return nil, ErrNotConnected
 	}
 
@@ -364,12 +439,14 @@ func (s *MongoStore) Find(ctx context.Context, collection string, filter bson.M,
 
 	cursor, err := s.database.Collection(collection).Find(ctx, filter, findOpts)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "find").Inc()
 		return nil, fmt.Errorf("failed to find documents: %w", err)
 	}
 	defer cursor.Close(ctx)
 
 	var results []map[string]interface{}
 	if err := cursor.All(ctx, &results); err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "find").Inc()
 		return nil, fmt.Errorf("failed to decode documents: %w", err)
 	}
 
@@ -383,12 +460,19 @@ func (s *MongoStore) Find(ctx context.Context, collection string, filter bson.M,
 		results = []map[string]interface{}{}
 	}
 
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "find").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "find").Observe(duration)
+
 	return results, nil
 }
 
 // FindOne retrieves a single document matching the filter from the specified collection.
 func (s *MongoStore) FindOne(ctx context.Context, collection string, filter bson.M) (map[string]interface{}, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "find_one").Inc()
 		return nil, ErrNotConnected
 	}
 
@@ -396,44 +480,63 @@ func (s *MongoStore) FindOne(ctx context.Context, collection string, filter bson
 	err := s.database.Collection(collection).FindOne(ctx, filter).Decode(&result)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
+			metrics.MongoErrors.WithLabelValues(collection, "find_one").Inc()
 			return nil, ErrNotFound
 		}
+		metrics.MongoErrors.WithLabelValues(collection, "find_one").Inc()
 		return nil, fmt.Errorf("failed to find document: %w", err)
 	}
 
 	normalizeDocument(result)
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "find_one").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "find_one").Observe(duration)
 
 	return result, nil
 }
 
 // Count returns the number of documents matching the filter in the specified collection.
 func (s *MongoStore) Count(ctx context.Context, collection string, filter bson.M) (int64, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "count").Inc()
 		return 0, ErrNotConnected
 	}
 
 	count, err := s.database.Collection(collection).CountDocuments(ctx, filter)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "count").Inc()
 		return 0, fmt.Errorf("failed to count documents: %w", err)
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "count").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "count").Observe(duration)
 
 	return count, nil
 }
 
 // Aggregate performs an aggregation pipeline on the specified collection.
 func (s *MongoStore) Aggregate(ctx context.Context, collection string, pipeline []bson.M) ([]map[string]interface{}, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "aggregate").Inc()
 		return nil, ErrNotConnected
 	}
 
 	cursor, err := s.database.Collection(collection).Aggregate(ctx, pipeline)
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "aggregate").Inc()
 		return nil, fmt.Errorf("failed to execute aggregation: %w", err)
 	}
 	defer cursor.Close(ctx)
 
 	var results []map[string]interface{}
 	if err := cursor.All(ctx, &results); err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "aggregate").Inc()
 		return nil, fmt.Errorf("failed to decode aggregation results: %w", err)
 	}
 
@@ -447,19 +550,31 @@ func (s *MongoStore) Aggregate(ctx context.Context, collection string, pipeline 
 		results = []map[string]interface{}{}
 	}
 
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "aggregate").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "aggregate").Observe(duration)
+
 	return results, nil
 }
 
 // Exists checks if any document matches the filter in the specified collection.
 func (s *MongoStore) Exists(ctx context.Context, collection string, filter bson.M) (bool, error) {
+	start := time.Now()
+
 	if !s.connected {
+		metrics.MongoErrors.WithLabelValues(collection, "exists").Inc()
 		return false, ErrNotConnected
 	}
 
 	count, err := s.database.Collection(collection).CountDocuments(ctx, filter, options.Count().SetLimit(1))
 	if err != nil {
+		metrics.MongoErrors.WithLabelValues(collection, "exists").Inc()
 		return false, fmt.Errorf("failed to check existence: %w", err)
 	}
+
+	duration := time.Since(start).Seconds()
+	metrics.MongoOperationsTotal.WithLabelValues(collection, "exists").Inc()
+	metrics.MongoOperationDuration.WithLabelValues(collection, "exists").Observe(duration)
 
 	return count > 0, nil
 }

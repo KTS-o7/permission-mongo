@@ -306,6 +306,78 @@ func TestServer_CORS(t *testing.T) {
 	}
 }
 
+// Test /metrics endpoint returns Prometheus metrics format
+func TestServer_MetricsEndpoint(t *testing.T) {
+	cfg := createTestServerConfig()
+	cfg.Server.Port = 0
+
+	server := NewServer(cfg)
+	server.RegisterHandlers(&Handlers{})
+
+	err := server.Start()
+	if err != nil {
+		t.Fatalf("failed to start server: %v", err)
+	}
+	defer server.Shutdown()
+
+	addr := server.Address()
+
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatalf("failed to make request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Errorf("expected status 200, got %d", resp.StatusCode)
+	}
+
+	// Verify Content-Type is text/plain (Prometheus format)
+	contentType := resp.Header.Get("Content-Type")
+	if contentType == "" {
+		t.Error("expected Content-Type header")
+	}
+
+	// Read body and verify it contains expected metrics
+	body := make([]byte, 32768)
+	n, _ := resp.Body.Read(body)
+	bodyStr := string(body[:n])
+
+	// Check for some expected metrics
+	expectedMetrics := []string{
+		"permission_mongo_http_requests_total",
+		"permission_mongo_http_request_duration_seconds",
+		"permission_mongo_server_goroutines",
+	}
+
+	for _, metric := range expectedMetrics {
+		found := false
+		for _, line := range []string{bodyStr} {
+			if contains(line, metric) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected metrics output to contain %q", metric)
+		}
+	}
+}
+
+// helper function for string contains
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsAt(s, substr))
+}
+
+func containsAt(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}
+
 // Integration test for all API endpoints
 func TestServer_APIEndpoints(t *testing.T) {
 	cfg := createTestServerConfig()

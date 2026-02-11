@@ -15,6 +15,7 @@ import (
 
 	"github.com/permission-mongo/permission-mongo/pkg/config"
 	"github.com/permission-mongo/permission-mongo/pkg/logging"
+	"github.com/permission-mongo/permission-mongo/pkg/metrics"
 	"github.com/permission-mongo/permission-mongo/pkg/store"
 	"go.mongodb.org/mongo-driver/bson"
 )
@@ -308,6 +309,11 @@ func (l *Logger) flushMongoBatch(batch []AuditLog) {
 		return
 	}
 
+	// Record batch size metric
+	metrics.AuditBatchSize.Observe(float64(len(batch)))
+	// Update queue size after consuming batch
+	metrics.AuditQueueSize.Set(float64(len(l.logChan)))
+
 	collection := l.config.Storage.MongoDB.Collection
 	if collection == "" {
 		collection = "_pm_audit"
@@ -352,6 +358,10 @@ func (l *Logger) flushMongoBatch(batch []AuditLog) {
 			slog.Int("batch_size", len(batch)),
 			slog.String("error", err.Error()),
 		)
+		// Increment failure metrics for each log in the batch
+		for _, logEntry := range batch {
+			metrics.AuditLogsTotal.WithLabelValues(logEntry.Action, "false").Inc()
+		}
 	}
 }
 
@@ -394,8 +404,10 @@ func (l *Logger) flushWebhook(ctx context.Context) {
 
 		if err := l.sendWebhookBatch(ctx, events); err != nil {
 			// On failure, put events back in buffer for retry
+			// and increment failure metrics
 			for _, event := range events {
 				l.buffer.Add(event)
+				metrics.AuditLogsTotal.WithLabelValues(event.Action, "false").Inc()
 			}
 			return
 		}
@@ -467,9 +479,13 @@ func (l *Logger) Log(ctx context.Context, event *AuditEvent) error {
 		select {
 		case l.logChan <- auditLog:
 			// Successfully queued
+			metrics.AuditLogsTotal.WithLabelValues(event.Action, "true").Inc()
+			metrics.AuditQueueSize.Set(float64(len(l.logChan)))
 		default:
 			// Channel full, increment dropped counter
 			atomic.AddInt64(&l.droppedLogs, 1)
+			metrics.AuditLogsDropped.Inc()
+			metrics.AuditLogsTotal.WithLabelValues(event.Action, "false").Inc()
 		}
 	}
 

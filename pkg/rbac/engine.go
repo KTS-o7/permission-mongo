@@ -3,11 +3,13 @@ package rbac
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/permission-mongo/permission-mongo/pkg/auth"
 	"github.com/permission-mongo/permission-mongo/pkg/config"
+	"github.com/permission-mongo/permission-mongo/pkg/metrics"
 	"github.com/permission-mongo/permission-mongo/pkg/schema"
 )
 
@@ -46,18 +48,28 @@ type FieldPolicy struct {
 // It evaluates all user roles (including inherited ones) and returns access
 // if any role grants permission.
 func (e *Engine) CheckAccess(ctx *auth.AuthContext, collection string, action schema.Action) (*AccessResult, error) {
+	start := time.Now()
+
 	if ctx == nil {
-		return &AccessResult{
+		result := &AccessResult{
 			Allowed: false,
 			Reason:  "no authentication context provided",
-		}, nil
+		}
+		duration := time.Since(start).Seconds()
+		metrics.RBACEvaluationDuration.Observe(duration)
+		metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "denied").Inc()
+		return result, nil
 	}
 
 	if e.policy == nil {
-		return &AccessResult{
+		result := &AccessResult{
 			Allowed: false,
 			Reason:  "no policy configuration",
-		}, nil
+		}
+		duration := time.Since(start).Seconds()
+		metrics.RBACEvaluationDuration.Observe(duration)
+		metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "denied").Inc()
+		return result, nil
 	}
 
 	// Convert schema.Action to config.Action
@@ -91,44 +103,66 @@ func (e *Engine) CheckAccess(ctx *auth.AuthContext, collection string, action sc
 		}
 
 		// Access granted by this role
-		return &AccessResult{
+		result := &AccessResult{
 			Allowed:     true,
 			Reason:      fmt.Sprintf("access granted by role %q", role),
 			Policy:      rolePolicy,
 			QueryFilter: queryFilter,
-		}, nil
+		}
+		duration := time.Since(start).Seconds()
+		metrics.RBACEvaluationDuration.Observe(duration)
+		metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "allowed").Inc()
+		return result, nil
 	}
 
 	// No role granted access - check default policy
 	if e.policy.Defaults.DenyAll {
-		return &AccessResult{
+		result := &AccessResult{
 			Allowed: false,
 			Reason:  fmt.Sprintf("no policy grants %s access on collection %q for roles %v", action, collection, ctx.Roles),
-		}, nil
+		}
+		duration := time.Since(start).Seconds()
+		metrics.RBACEvaluationDuration.Observe(duration)
+		metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "denied").Inc()
+		return result, nil
 	}
 
 	// Default deny if no explicit policy found
-	return &AccessResult{
+	result := &AccessResult{
 		Allowed: false,
 		Reason:  fmt.Sprintf("no policy found for collection %q and action %s", collection, action),
-	}, nil
+	}
+	duration := time.Since(start).Seconds()
+	metrics.RBACEvaluationDuration.Observe(duration)
+	metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "denied").Inc()
+	return result, nil
 }
 
 // CheckDocumentAccess checks if a user can access a specific document.
 // This evaluates "when" clauses against the actual document data.
 func (e *Engine) CheckDocumentAccess(ctx *auth.AuthContext, collection string, action schema.Action, doc map[string]interface{}) (*AccessResult, error) {
+	start := time.Now()
+
 	if ctx == nil {
-		return &AccessResult{
+		result := &AccessResult{
 			Allowed: false,
 			Reason:  "no authentication context provided",
-		}, nil
+		}
+		duration := time.Since(start).Seconds()
+		metrics.RBACEvaluationDuration.Observe(duration)
+		metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "denied").Inc()
+		return result, nil
 	}
 
 	if e.policy == nil {
-		return &AccessResult{
+		result := &AccessResult{
 			Allowed: false,
 			Reason:  "no policy configuration",
-		}, nil
+		}
+		duration := time.Since(start).Seconds()
+		metrics.RBACEvaluationDuration.Observe(duration)
+		metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "denied").Inc()
+		return result, nil
 	}
 
 	configAction := config.Action(action.String())
@@ -146,11 +180,15 @@ func (e *Engine) CheckDocumentAccess(ctx *auth.AuthContext, collection string, a
 
 		// If there's no "when" clause, access is granted unconditionally
 		if rolePolicy.When == "" {
-			return &AccessResult{
+			result := &AccessResult{
 				Allowed: true,
 				Reason:  fmt.Sprintf("access granted by role %q (no conditions)", role),
 				Policy:  rolePolicy,
-			}, nil
+			}
+			duration := time.Since(start).Seconds()
+			metrics.RBACEvaluationDuration.Observe(duration)
+			metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "allowed").Inc()
+			return result, nil
 		}
 
 		// Evaluate the "when" clause against the document
@@ -161,18 +199,26 @@ func (e *Engine) CheckDocumentAccess(ctx *auth.AuthContext, collection string, a
 		}
 
 		if allowed {
-			return &AccessResult{
+			result := &AccessResult{
 				Allowed: true,
 				Reason:  fmt.Sprintf("access granted by role %q (condition satisfied)", role),
 				Policy:  rolePolicy,
-			}, nil
+			}
+			duration := time.Since(start).Seconds()
+			metrics.RBACEvaluationDuration.Observe(duration)
+			metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "allowed").Inc()
+			return result, nil
 		}
 	}
 
-	return &AccessResult{
+	result := &AccessResult{
 		Allowed: false,
 		Reason:  fmt.Sprintf("no policy grants %s access on document in collection %q for roles %v", action, collection, ctx.Roles),
-	}, nil
+	}
+	duration := time.Since(start).Seconds()
+	metrics.RBACEvaluationDuration.Observe(duration)
+	metrics.RBACEvaluationsTotal.WithLabelValues(string(action), "denied").Inc()
+	return result, nil
 }
 
 // GetQueryFilter returns the MongoDB filter to apply for queries based on user's roles.
