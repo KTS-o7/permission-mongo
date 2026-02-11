@@ -750,6 +750,224 @@ func TestCompiler_ArrayLiterals(t *testing.T) {
 	}
 }
 
+func TestCompiler_ASTCaching(t *testing.T) {
+	compiler := NewCompiler()
+	ctx := &CompileContext{
+		UserID:   "user-123",
+		TenantID: "acme",
+	}
+
+	expr := "doc.created_by == user.id"
+
+	// Cache should be empty initially
+	if size := compiler.CacheSize(); size != 0 {
+		t.Errorf("expected cache size 0, got %d", size)
+	}
+
+	// First call should parse and cache
+	result1, err := compiler.Compile(expr, ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Cache should now have 1 entry
+	if size := compiler.CacheSize(); size != 1 {
+		t.Errorf("expected cache size 1, got %d", size)
+	}
+
+	// Second call should use cached AST
+	result2, err := compiler.Compile(expr, ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Cache size should still be 1 (no new entry)
+	if size := compiler.CacheSize(); size != 1 {
+		t.Errorf("expected cache size 1, got %d", size)
+	}
+
+	// Results should be equal
+	bsonEqual(t, result1, result2)
+
+	// Compile a different expression
+	expr2 := `doc.status == "active"`
+	_, err = compiler.Compile(expr2, ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Cache should now have 2 entries
+	if size := compiler.CacheSize(); size != 2 {
+		t.Errorf("expected cache size 2, got %d", size)
+	}
+}
+
+func TestCompiler_ClearCache(t *testing.T) {
+	compiler := NewCompiler()
+	ctx := &CompileContext{
+		UserID: "user-123",
+	}
+
+	// Populate cache with some expressions
+	expressions := []string{
+		"doc.created_by == user.id",
+		`doc.status == "active"`,
+		"doc.priority > 5",
+	}
+
+	for _, expr := range expressions {
+		_, err := compiler.Compile(expr, ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+
+	// Cache should have 3 entries
+	if size := compiler.CacheSize(); size != 3 {
+		t.Errorf("expected cache size 3, got %d", size)
+	}
+
+	// Clear the cache
+	compiler.ClearCache()
+
+	// Cache should be empty
+	if size := compiler.CacheSize(); size != 0 {
+		t.Errorf("expected cache size 0 after clear, got %d", size)
+	}
+
+	// Compile should still work after clearing cache
+	result, err := compiler.Compile(expressions[0], ctx)
+	if err != nil {
+		t.Fatalf("unexpected error after cache clear: %v", err)
+	}
+
+	expected := bson.M{"created_by": "user-123"}
+	bsonEqual(t, expected, result)
+
+	// Cache should have 1 entry again
+	if size := compiler.CacheSize(); size != 1 {
+		t.Errorf("expected cache size 1 after re-compile, got %d", size)
+	}
+}
+
+func TestCompiler_CacheWithDifferentContexts(t *testing.T) {
+	compiler := NewCompiler()
+	expr := "doc.created_by == user.id"
+
+	// Compile with different contexts - same expression should be cached
+	ctx1 := &CompileContext{UserID: "user-1"}
+	ctx2 := &CompileContext{UserID: "user-2"}
+
+	result1, err := compiler.Compile(expr, ctx1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	result2, err := compiler.Compile(expr, ctx2)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Cache should only have 1 entry (same expression)
+	if size := compiler.CacheSize(); size != 1 {
+		t.Errorf("expected cache size 1, got %d", size)
+	}
+
+	// But results should be different based on context
+	expected1 := bson.M{"created_by": "user-1"}
+	expected2 := bson.M{"created_by": "user-2"}
+
+	bsonEqual(t, expected1, result1)
+	bsonEqual(t, expected2, result2)
+}
+
+func TestCompiler_CacheParseErrors(t *testing.T) {
+	compiler := NewCompiler()
+	ctx := &CompileContext{}
+
+	// Invalid expression should not be cached
+	invalidExpr := "doc.field =="
+	_, err := compiler.Compile(invalidExpr, ctx)
+	if err == nil {
+		t.Fatal("expected parse error")
+	}
+
+	// Cache should be empty (parse errors are not cached)
+	if size := compiler.CacheSize(); size != 0 {
+		t.Errorf("expected cache size 0 for invalid expression, got %d", size)
+	}
+}
+
+func TestCompiler_CacheConcurrentAccess(t *testing.T) {
+	compiler := NewCompiler()
+	expr := "doc.created_by == user.id"
+
+	// Run concurrent compilations
+	done := make(chan bool)
+	for i := 0; i < 100; i++ {
+		go func(userID string) {
+			ctx := &CompileContext{UserID: userID}
+			_, err := compiler.Compile(expr, ctx)
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			done <- true
+		}(string(rune('A' + i%26)))
+	}
+
+	// Wait for all goroutines
+	for i := 0; i < 100; i++ {
+		<-done
+	}
+
+	// Cache should have exactly 1 entry (same expression)
+	if size := compiler.CacheSize(); size != 1 {
+		t.Errorf("expected cache size 1 after concurrent access, got %d", size)
+	}
+}
+
+// BenchmarkCompile_Uncached benchmarks compilation without cache benefit (new compiler each time).
+func BenchmarkCompile_Uncached(b *testing.B) {
+	ctx := &CompileContext{
+		UserID:   "user-123",
+		TenantID: "acme",
+	}
+	expr := `(doc.created_by == user.id || doc.created_by in user.$subordinates) && doc.status == "active"`
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		compiler := NewCompiler() // New compiler each time (no cache benefit)
+		_, err := compiler.Compile(expr, ctx)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkCompile_Cached benchmarks compilation with cache benefit (same compiler).
+func BenchmarkCompile_Cached(b *testing.B) {
+	compiler := NewCompiler()
+	ctx := &CompileContext{
+		UserID:   "user-123",
+		TenantID: "acme",
+	}
+	expr := `(doc.created_by == user.id || doc.created_by in user.$subordinates) && doc.status == "active"`
+
+	// Warm up the cache
+	_, err := compiler.Compile(expr, ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, err := compiler.Compile(expr, ctx)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 // Helper function
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsAt(s, substr))
