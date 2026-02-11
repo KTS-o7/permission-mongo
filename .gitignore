@@ -1,6 +1,9 @@
 # Binaries
 bin/
 build/
+dist/
+permission-mongo
+pmctl
 *.exe
 *.exe~
 *.dll
@@ -13,9 +16,14 @@ build/
 # Output of the go coverage tool
 *.out
 coverage.html
+coverage.txt
 
 # Dependency directories
 vendor/
+
+# Go workspace
+go.work
+go.work.sum
 
 # IDE
 .idea/
@@ -23,17 +31,28 @@ vendor/
 *.swp
 *.swo
 *~
+.project
+.classpath
+.settings/
 
 # OS
 .DS_Store
+.DS_Store?
+._*
 Thumbs.db
+ehthumbs.db
+Desktop.ini
 
 # Environment files
 .env
 .env.local
 .env.*.local
+.envrc
 *.pem
 *.key
+credentials.json
+secrets.yaml
+secrets.yml
 
 # Logs
 *.log
@@ -42,3 +61,21 @@ logs/
 # Temporary files
 tmp/
 temp/
+.tmp/
+
+# Docker
+docker-compose.override.yml
+
+# Monitoring data (local volumes)
+prometheus_data/
+grafana_data/
+mongodb_data/
+redis_data/
+
+# Benchmark results
+*.bench
+benchmarks/
+
+# Debug
+debug/
+__debug_bin*
