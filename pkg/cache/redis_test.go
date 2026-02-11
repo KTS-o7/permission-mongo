@@ -933,6 +933,72 @@ func TestDefaultTTLValues(t *testing.T) {
 	}
 }
 
+func TestDefaultPoolConfigValues(t *testing.T) {
+	if DefaultPoolSize != 500 {
+		t.Errorf("DefaultPoolSize = %d, want 500", DefaultPoolSize)
+	}
+	if DefaultMinIdleConns != 50 {
+		t.Errorf("DefaultMinIdleConns = %d, want 50", DefaultMinIdleConns)
+	}
+	if DefaultPoolTimeout != 2*time.Second {
+		t.Errorf("DefaultPoolTimeout = %v, want 2s", DefaultPoolTimeout)
+	}
+	if DefaultReadTimeout != 1*time.Second {
+		t.Errorf("DefaultReadTimeout = %v, want 1s", DefaultReadTimeout)
+	}
+	if DefaultWriteTimeout != 1*time.Second {
+		t.Errorf("DefaultWriteTimeout = %v, want 1s", DefaultWriteTimeout)
+	}
+	if DefaultDialTimeout != 2*time.Second {
+		t.Errorf("DefaultDialTimeout = %v, want 2s", DefaultDialTimeout)
+	}
+}
+
+func TestNewRedisCacheWithConfigPoolDefaults(t *testing.T) {
+	// Test that zero values get defaults applied
+	cache := NewRedisCacheWithConfig(RedisCacheConfig{
+		URL: "localhost:6379",
+		// All pool settings left at zero
+	})
+	if cache == nil {
+		t.Fatal("expected non-nil cache")
+	}
+
+	// Verify client was created (we can't directly inspect pool settings,
+	// but we can verify the client is functional)
+	client := cache.GetClient()
+	if client == nil {
+		t.Fatal("expected non-nil client")
+	}
+
+	// Verify default prefix was applied
+	if cache.prefix != "pm:" {
+		t.Errorf("expected prefix 'pm:', got %q", cache.prefix)
+	}
+}
+
+func TestNewRedisCacheWithConfigCustomPoolSettings(t *testing.T) {
+	// Test that custom pool settings are respected
+	cache := NewRedisCacheWithConfig(RedisCacheConfig{
+		URL:          "localhost:6379",
+		PoolSize:     100,
+		MinIdleConns: 10,
+		PoolTimeout:  5 * time.Second,
+		ReadTimeout:  3 * time.Second,
+		WriteTimeout: 3 * time.Second,
+		DialTimeout:  5 * time.Second,
+		Prefix:       "custom:",
+	})
+	if cache == nil {
+		t.Fatal("expected non-nil cache")
+	}
+
+	// Verify custom prefix was applied
+	if cache.prefix != "custom:" {
+		t.Errorf("expected prefix 'custom:', got %q", cache.prefix)
+	}
+}
+
 // ============================================================================
 // Interface Compliance Test
 // ============================================================================

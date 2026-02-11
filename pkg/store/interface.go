@@ -27,6 +27,7 @@ type DataStore interface {
 
 	// Batch operations
 	CreateMany(ctx context.Context, collection string, docs []map[string]interface{}) ([]string, error)
+	InsertMany(ctx context.Context, collection string, docs []interface{}) error
 	UpdateMany(ctx context.Context, collection string, filter bson.M, update bson.M) (int64, error)
 	DeleteMany(ctx context.Context, collection string, filter bson.M) (int64, error)
 

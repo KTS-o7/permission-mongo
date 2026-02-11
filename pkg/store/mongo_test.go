@@ -552,3 +552,29 @@ func TestQueryOptions(t *testing.T) {
 		t.Errorf("Projection should have 2 elements, got %d", len(opts.Projection))
 	}
 }
+
+// TestInsertManyEmpty tests InsertMany with empty slice.
+func TestInsertManyEmpty(t *testing.T) {
+	// Create a mock store that appears connected
+	store := &MongoStore{
+		connected: true,
+	}
+	ctx := context.Background()
+
+	// InsertMany with empty slice should return without error
+	err := store.InsertMany(ctx, "test", []interface{}{})
+	if err != nil {
+		t.Errorf("InsertMany with empty slice should not error: %v", err)
+	}
+}
+
+// TestInsertManyNotConnected tests InsertMany when not connected.
+func TestInsertManyNotConnected(t *testing.T) {
+	store := NewMongoStore("mongodb://localhost:27017", "testdb")
+	ctx := context.Background()
+
+	err := store.InsertMany(ctx, "test", []interface{}{map[string]interface{}{"name": "test"}})
+	if !errors.Is(err, ErrNotConnected) {
+		t.Errorf("InsertMany: got error %v, want ErrNotConnected", err)
+	}
+}

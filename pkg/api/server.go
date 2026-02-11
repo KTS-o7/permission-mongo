@@ -65,19 +65,22 @@ func NewServer(cfg *config.ServerConfigFile, opts ...ServerOption) *Server {
 		opt(s)
 	}
 
-	// Create HTTP server
+	// Create HTTP server with high-performance settings
 	s.httpServer = &fasthttp.Server{
 		Handler:            s.router.Handler,
 		Name:               "permission-mongo",
 		ReadTimeout:        cfg.Server.ReadTimeout,
 		WriteTimeout:       cfg.Server.WriteTimeout,
 		MaxRequestBodySize: 10 * 1024 * 1024, // 10MB
-		// Disable keep-alive if needed
-		DisableKeepalive: false,
-		// Reduce memory usage
-		ReduceMemoryUsage: false,
-		// Get client IP from header (for proxied requests)
-		TCPKeepalive: true,
+		DisableKeepalive:   false,
+		TCPKeepalive:       true,
+		// High-performance settings
+		Concurrency:                   256 * 1024, // Max concurrent connections (262,144)
+		DisableHeaderNamesNormalizing: true,       // Skip header case normalization
+		NoDefaultServerHeader:         true,       // Skip Server header
+		NoDefaultDate:                 true,       // Skip Date header computation
+		NoDefaultContentType:          true,       // We set Content-Type manually
+		ReduceMemoryUsage:             false,      // Trade memory for speed
 	}
 
 	return s
@@ -157,6 +160,9 @@ func (s *Server) RegisterHandlers(handlers *Handlers) {
 
 	// Setup routes
 	s.setupRoutes()
+
+	// Build the router for lock-free request handling
+	s.router.Build()
 }
 
 // setupMiddleware configures the middleware chain.

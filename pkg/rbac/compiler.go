@@ -3,6 +3,7 @@ package rbac
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"go.mongodb.org/mongo-driver/bson"
 )
@@ -32,19 +33,50 @@ type CompileContext struct {
 }
 
 // Compiler compiles RBAC expressions into MongoDB query filters.
-type Compiler struct{}
+type Compiler struct {
+	astCache sync.Map // map[string]Expression - thread-safe AST cache
+}
 
 // NewCompiler creates a new Compiler instance.
 func NewCompiler() *Compiler {
 	return &Compiler{}
 }
 
+// ClearCache clears the AST cache. Useful for policy reload scenarios.
+func (c *Compiler) ClearCache() {
+	c.astCache.Range(func(key, value interface{}) bool {
+		c.astCache.Delete(key)
+		return true
+	})
+}
+
+// CacheSize returns the number of cached AST entries. Useful for monitoring.
+func (c *Compiler) CacheSize() int {
+	count := 0
+	c.astCache.Range(func(key, value interface{}) bool {
+		count++
+		return true
+	})
+	return count
+}
+
 // Compile compiles an expression string to MongoDB filter.
+// It uses a cache to avoid re-parsing the same expression multiple times.
 func (c *Compiler) Compile(expr string, ctx *CompileContext) (bson.M, error) {
+	// Check cache for existing AST
+	if cached, ok := c.astCache.Load(expr); ok {
+		return c.CompileAST(cached.(Expression), ctx)
+	}
+
+	// Parse the expression
 	ast, err := ParseExpression(expr)
 	if err != nil {
 		return nil, err
 	}
+
+	// Cache the AST for future use
+	c.astCache.Store(expr, ast)
+
 	return c.CompileAST(ast, ctx)
 }
 
