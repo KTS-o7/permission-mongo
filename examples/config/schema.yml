@@ -1,0 +1,414 @@
+# Permission Mongo - Schema Definition
+# Defines collections, fields, types, and access patterns
+
+version: "1.0"
+
+settings:
+  default_tenant_field: company_id
+  default_owner_field: created_by
+  auto_timestamps: true
+  id_type: objectId
+
+collections:
+  # ============================================
+  # Users Collection (defines hierarchy)
+  # ============================================
+  users:
+    fields:
+      _id:
+        type: objectId
+        auto: true
+      
+      company_id:
+        type: string
+        required: true
+        immutable: true
+      
+      email:
+        type: string
+        format: email
+        required: true
+      
+      name:
+        type: string
+        required: true
+        min_length: 1
+        max_length: 200
+      
+      role:
+        type: string
+        enum: [admin, manager, employee]
+        default: employee
+      
+      manager_id:
+        type: string
+        ref: users
+      
+      department:
+        type: string
+      
+      salary:
+        type: number
+        min: 0
+      
+      created_at:
+        type: date
+        auto: true
+        immutable: true
+    
+    indexes:
+      - fields: [company_id, email]
+        unique: true
+      - fields: [company_id, manager_id]
+      - fields: [company_id, role]
+    
+    access:
+      tenant_field: company_id
+    
+    # This collection defines the org hierarchy
+    hierarchy:
+      user_id_field: _id
+      manager_field: manager_id
+
+  # ============================================
+  # Customers Collection
+  # ============================================
+  customers:
+    fields:
+      _id:
+        type: objectId
+        auto: true
+      
+      company_id:
+        type: string
+        required: true
+        immutable: true
+      
+      name:
+        type: string
+        required: true
+        min_length: 1
+        max_length: 200
+      
+      email:
+        type: string
+        format: email
+      
+      phone:
+        type: string
+      
+      address:
+        type: object
+        properties:
+          street: { type: string }
+          city: { type: string }
+          state: { type: string }
+          zip: { type: string }
+          country: { type: string, default: "US" }
+      
+      tier:
+        type: string
+        enum: [standard, premium, enterprise]
+        default: standard
+      
+      tags:
+        type: array
+        items: { type: string }
+        max_items: 20
+      
+      notes:
+        type: string
+        max_length: 5000
+      
+      created_at:
+        type: date
+        auto: true
+      
+      updated_at:
+        type: date
+        auto_update: true
+    
+    indexes:
+      - fields: [company_id, email]
+      - fields: [company_id, tier]
+      - fields: [company_id, name]
+        type: text
+    
+    access:
+      tenant_field: company_id
+
+  # ============================================
+  # Products Collection
+  # ============================================
+  products:
+    fields:
+      _id:
+        type: objectId
+        auto: true
+      
+      company_id:
+        type: string
+        required: true
+        immutable: true
+      
+      sku:
+        type: string
+        required: true
+        pattern: "^[A-Z0-9-]+$"
+      
+      name:
+        type: string
+        required: true
+      
+      description:
+        type: string
+        max_length: 2000
+      
+      price:
+        type: number
+        required: true
+        min: 0
+      
+      cost:
+        type: number
+        min: 0
+      
+      # Computed field: profit margin
+      margin:
+        type: number
+        computed:
+          expr:
+            $cond:
+              if: { $gt: ["$price", 0] }
+              then: { $multiply: [{ $divide: [{ $subtract: ["$price", "$cost"] }, "$price"] }, 100] }
+              else: 0
+          store: true
+          recompute_on: [price, cost]
+      
+      category:
+        type: string
+      
+      inventory:
+        type: integer
+        min: 0
+        default: 0
+      
+      active:
+        type: boolean
+        default: true
+      
+      created_at:
+        type: date
+        auto: true
+      
+      updated_at:
+        type: date
+        auto_update: true
+    
+    indexes:
+      - fields: [company_id, sku]
+        unique: true
+      - fields: [company_id, category]
+      - fields: [company_id, active]
+    
+    access:
+      tenant_field: company_id
+
+  # ============================================
+  # Orders Collection
+  # ============================================
+  orders:
+    fields:
+      _id:
+        type: objectId
+        auto: true
+      
+      company_id:
+        type: string
+        required: true
+        immutable: true
+      
+      created_by:
+        type: string
+        required: true
+        immutable: true
+      
+      order_number:
+        type: string
+        required: true
+      
+      customer_id:
+        type: string
+        required: true
+        ref: customers
+      
+      items:
+        type: array
+        required: true
+        min_items: 1
+        items:
+          type: object
+          properties:
+            product_id:
+              type: string
+              ref: products
+              required: true
+            sku:
+              type: string
+              required: true
+            name:
+              type: string
+              required: true
+            price:
+              type: number
+              min: 0
+              required: true
+            quantity:
+              type: integer
+              min: 1
+              required: true
+            discount:
+              type: number
+              min: 0
+              max: 100
+              default: 0
+      
+      status:
+        type: string
+        enum: [draft, pending, approved, processing, shipped, delivered, cancelled]
+        default: draft
+      
+      # Computed: total before discount
+      subtotal:
+        type: number
+        computed:
+          expr:
+            $sum:
+              $map:
+                input: "$items"
+                as: "item"
+                in: { $multiply: ["$$item.price", "$$item.quantity"] }
+          store: true
+          recompute_on: [items]
+      
+      # Computed: total after line item discounts
+      total:
+        type: number
+        computed:
+          expr:
+            $sum:
+              $map:
+                input: "$items"
+                as: "item"
+                in:
+                  $multiply:
+                    - { $multiply: ["$$item.price", "$$item.quantity"] }
+                    - { $subtract: [1, { $divide: ["$$item.discount", 100] }] }
+          store: true
+          recompute_on: [items]
+      
+      # Computed: number of items (virtual, not stored)
+      item_count:
+        type: integer
+        computed:
+          expr: { $size: "$items" }
+          store: false
+      
+      shipping_address:
+        type: object
+        properties:
+          street: { type: string }
+          city: { type: string }
+          state: { type: string }
+          zip: { type: string }
+          country: { type: string }
+      
+      notes:
+        type: string
+        max_length: 2000
+      
+      internal_notes:
+        type: string
+        max_length: 2000
+      
+      created_at:
+        type: date
+        auto: true
+        immutable: true
+      
+      updated_at:
+        type: date
+        auto_update: true
+      
+      shipped_at:
+        type: date
+      
+      delivered_at:
+        type: date
+    
+    indexes:
+      - fields: [company_id, order_number]
+        unique: true
+      - fields: [company_id, status]
+      - fields: [company_id, created_by]
+      - fields: [company_id, customer_id]
+      - fields: [company_id, created_at]
+        order: [1, -1]
+    
+    access:
+      tenant_field: company_id
+      owner_field: created_by
+      hierarchy_access: true
+
+  # ============================================
+  # Audit Logs (read-only for non-admins)
+  # ============================================
+  audit_logs:
+    fields:
+      _id:
+        type: objectId
+        auto: true
+      
+      company_id:
+        type: string
+        required: true
+      
+      user_id:
+        type: string
+        required: true
+      
+      action:
+        type: string
+        enum: [create, read, update, delete]
+        required: true
+      
+      collection:
+        type: string
+        required: true
+      
+      document_id:
+        type: string
+      
+      changes:
+        type: object
+      
+      ip_address:
+        type: string
+      
+      user_agent:
+        type: string
+      
+      timestamp:
+        type: date
+        auto: true
+    
+    indexes:
+      - fields: [company_id, timestamp]
+        order: [1, -1]
+      - fields: [company_id, user_id, timestamp]
+      - fields: [company_id, collection, timestamp]
+      - fields: [timestamp]
+        ttl: 7776000  # 90 days
+    
+    access:
+      tenant_field: company_id

@@ -1,0 +1,177 @@
+# Permission Mongo - Policy Definition
+# Defines roles, permissions, and access rules
+
+version: "1.0"
+
+# ============================================
+# Role Definitions
+# ============================================
+roles:
+  admin:
+    description: "Company administrator with full access"
+  
+  manager:
+    description: "Department manager - can see subordinates' data"
+    inherits: [employee]
+  
+  employee:
+    description: "Regular employee - can see own data"
+
+# ============================================
+# Policy Templates (for reuse)
+# ============================================
+templates:
+  # Standard CRUD with hierarchy
+  owned_with_hierarchy:
+    admin:
+      actions: [create, read, update, delete, aggregate]
+      when: doc.company_id == user.tenant_id
+    
+    manager:
+      actions: [create, read, update, aggregate]
+      when: |
+        doc.company_id == user.tenant_id &&
+        (doc.created_by == user.id || doc.created_by in user.$subordinates)
+    
+    employee:
+      actions: [create, read, update]
+      when: doc.company_id == user.tenant_id && doc.created_by == user.id
+
+  # Read-only for all roles
+  read_only:
+    admin:
+      actions: [read, aggregate]
+      when: doc.company_id == user.tenant_id
+    
+    manager:
+      actions: [read]
+      when: doc.company_id == user.tenant_id
+    
+    employee:
+      actions: [read]
+      when: doc.company_id == user.tenant_id
+
+# ============================================
+# Collection Policies
+# ============================================
+policies:
+  # --------------------------------------------
+  # Users - Special handling for user management
+  # --------------------------------------------
+  users:
+    admin:
+      actions: [create, read, update, delete, aggregate]
+      when: doc.company_id == user.tenant_id
+      fields:
+        deny: [password_hash]
+    
+    manager:
+      actions: [read]
+      when: |
+        doc.company_id == user.tenant_id &&
+        (doc._id == user.id || doc._id in user.$subordinates)
+      fields:
+        deny: [password_hash, salary]
+        mask:
+          email: email
+          phone: phone
+    
+    employee:
+      actions: [read, update]
+      when: doc.company_id == user.tenant_id && doc._id == user.id
+      fields:
+        deny: [password_hash, salary]
+        deny_write: [role, manager_id, company_id, salary, department]
+
+  # --------------------------------------------
+  # Customers - Tenant-wide read, owned write
+  # --------------------------------------------
+  customers:
+    admin:
+      actions: [create, read, update, delete, aggregate]
+      when: doc.company_id == user.tenant_id
+    
+    manager:
+      actions: [create, read, update, aggregate]
+      when: doc.company_id == user.tenant_id
+      fields:
+        mask:
+          email: email
+          phone: phone
+    
+    employee:
+      actions: [read]
+      when: doc.company_id == user.tenant_id
+      fields:
+        allow: [_id, name, tier, tags]
+
+  # --------------------------------------------
+  # Products - Most can read, managers+ can edit
+  # --------------------------------------------
+  products:
+    admin:
+      actions: [create, read, update, delete, aggregate]
+      when: doc.company_id == user.tenant_id
+    
+    manager:
+      actions: [create, read, update, aggregate]
+      when: doc.company_id == user.tenant_id
+      fields:
+        deny: [cost, margin]
+        deny_write: [sku]
+    
+    employee:
+      actions: [read]
+      when: doc.company_id == user.tenant_id && doc.active == true
+      fields:
+        allow: [_id, sku, name, description, price, category, inventory]
+
+  # --------------------------------------------
+  # Orders - Full hierarchy support
+  # --------------------------------------------
+  orders:
+    admin:
+      actions: [create, read, update, delete, aggregate]
+      when: doc.company_id == user.tenant_id
+    
+    manager:
+      actions: [create, read, update, aggregate]
+      when: |
+        doc.company_id == user.tenant_id &&
+        (doc.created_by == user.id || doc.created_by in user.$subordinates)
+      fields:
+        deny: [internal_notes]
+        deny_write: [created_by, company_id, order_number]
+    
+    employee:
+      actions: [create, read, update]
+      when: doc.company_id == user.tenant_id && doc.created_by == user.id
+      fields:
+        deny: [internal_notes]
+        deny_write: [created_by, company_id, order_number, status]
+
+  # --------------------------------------------
+  # Audit Logs - Admin read-only
+  # --------------------------------------------
+  audit_logs:
+    admin:
+      actions: [read, aggregate]
+      when: doc.company_id == user.tenant_id
+    
+    manager:
+      actions: []
+      when: "false"
+    
+    employee:
+      actions: []
+      when: "false"
+
+# ============================================
+# Default Settings
+# ============================================
+defaults:
+  # Deny access to undefined collections
+  deny_all: true
+  
+  # Log all operations for audit
+  audit_log: true

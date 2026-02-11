@@ -1,0 +1,8 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/main ./cmd/server"
+bin = "./tmp/main --config ./config"
+include_ext = ["go", "yml", "yaml"]
+exclude_dir = ["tmp", "bin", "docker", "sdk"]

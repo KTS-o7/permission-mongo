@@ -1,0 +1,220 @@
+# Permission Mongo - All-in-One Container
+# Includes: MongoDB 7 + Redis 7 + Permission Mongo Server
+#
+# Build:  docker build -f docker/Dockerfile.allinone -t permission-mongo:allinone .
+# Run:    docker run -d -p 8080:8080 -p 27017:27017 -p 6379:6379 permission-mongo:allinone
+#
+# With persistent data:
+#   docker run -d -p 8080:8080 \
+#     -v pm_mongo:/data/db \
+#     -v pm_redis:/data/redis \
+#     -v $(pwd)/config:/app/config:ro \
+#     permission-mongo:allinone
+
+# =============================================================================
+# Stage 1: Build the Go binary
+# =============================================================================
+FROM golang:1.21-alpine AS builder
+
+RUN apk add --no-cache git ca-certificates tzdata
+
+WORKDIR /build
+
+# Cache dependencies
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Build
+COPY . .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+    -ldflags="-w -s -X main.Version=${VERSION}" \
+    -o pm-server ./cmd/server
+
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+    -o pmctl ./cmd/pmctl
+
+# =============================================================================
+# Stage 2: Runtime with MongoDB + Redis + PM Server
+# =============================================================================
+FROM ubuntu:22.04
+
+LABEL maintainer="Permission Mongo" \
+      description="All-in-one container with MongoDB, Redis, and Permission Mongo" \
+      version="1.0"
+
+# Prevent interactive prompts
+ENV DEBIAN_FRONTEND=noninteractive
+
+# =============================================================================
+# Install MongoDB 7
+# =============================================================================
+RUN apt-get update && apt-get install -y gnupg curl && \
+    curl -fsSL https://www.mongodb.org/static/pgp/server-7.0.asc | \
+    gpg -o /usr/share/keyrings/mongodb-server-7.0.gpg --dearmor && \
+    echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg ] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse" | \
+    tee /etc/apt/sources.list.d/mongodb-org-7.0.list && \
+    apt-get update && \
+    apt-get install -y mongodb-org && \
+    rm -rf /var/lib/apt/lists/*
+
+# =============================================================================
+# Install Redis 7
+# =============================================================================
+RUN apt-get update && \
+    apt-get install -y lsb-release gpg && \
+    curl -fsSL https://packages.redis.io/gpg | gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" | \
+    tee /etc/apt/sources.list.d/redis.list && \
+    apt-get update && \
+    apt-get install -y redis-server && \
+    rm -rf /var/lib/apt/lists/*
+
+# =============================================================================
+# Install supervisor for process management
+# =============================================================================
+RUN apt-get update && \
+    apt-get install -y supervisor && \
+    rm -rf /var/lib/apt/lists/*
+
+# =============================================================================
+# Create directories and users
+# =============================================================================
+RUN mkdir -p /data/db /data/redis /app/config /var/log/supervisor && \
+    useradd -r -s /bin/false pmuser
+
+# =============================================================================
+# Copy binaries from builder
+# =============================================================================
+COPY --from=builder /build/pm-server /app/pm-server
+COPY --from=builder /build/pmctl /app/pmctl
+COPY --from=builder /usr/share/zoneinfo /usr/share/zoneinfo
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+
+# =============================================================================
+# Copy default config if exists
+# =============================================================================
+COPY config/ /app/config/
+
+# =============================================================================
+# Supervisor configuration
+# =============================================================================
+COPY <<EOF /etc/supervisor/conf.d/supervisord.conf
+[supervisord]
+nodaemon=true
+user=root
+logfile=/var/log/supervisor/supervisord.log
+pidfile=/var/run/supervisord.pid
+childlogdir=/var/log/supervisor
+
+[program:mongodb]
+command=/usr/bin/mongod --bind_ip_all --dbpath /data/db --logpath /var/log/supervisor/mongodb.log
+autostart=true
+autorestart=true
+priority=10
+stdout_logfile=/var/log/supervisor/mongodb_stdout.log
+stderr_logfile=/var/log/supervisor/mongodb_stderr.log
+startsecs=5
+
+[program:redis]
+command=/usr/bin/redis-server --bind 0.0.0.0 --protected-mode no --dir /data/redis --appendonly yes
+autostart=true
+autorestart=true
+priority=20
+stdout_logfile=/var/log/supervisor/redis_stdout.log
+stderr_logfile=/var/log/supervisor/redis_stderr.log
+startsecs=2
+
+[program:pm-server]
+command=/app/pm-server --config /app/config
+autostart=true
+autorestart=true
+priority=30
+startsecs=10
+stdout_logfile=/var/log/supervisor/pm-server_stdout.log
+stderr_logfile=/var/log/supervisor/pm-server_stderr.log
+environment=MONGO_URI="mongodb://localhost:27017",MONGO_DATABASE="permission_mongo",REDIS_URL="redis://localhost:6379"
+
+[eventlistener:startup_check]
+command=/app/startup-check.sh
+events=PROCESS_STATE_RUNNING
+buffer_size=100
+EOF
+
+# =============================================================================
+# Startup check script (waits for MongoDB and Redis before PM starts)
+# =============================================================================
+COPY <<'SCRIPT' /app/startup-check.sh
+#!/bin/bash
+# This script is called by supervisor but PM server handles its own retry logic
+echo "Services starting..."
+SCRIPT
+RUN chmod +x /app/startup-check.sh
+
+# =============================================================================
+# Healthcheck script
+# =============================================================================
+COPY <<'HEALTHCHECK_SCRIPT' /app/healthcheck.sh
+#!/bin/bash
+set -e
+
+# Check MongoDB
+mongosh --quiet --eval "db.runCommand('ping').ok" localhost:27017 > /dev/null 2>&1 || exit 1
+
+# Check Redis
+redis-cli ping > /dev/null 2>&1 || exit 1
+
+# Check PM Server
+curl -sf http://localhost:8080/health > /dev/null 2>&1 || exit 1
+
+echo "All services healthy"
+exit 0
+HEALTHCHECK_SCRIPT
+RUN chmod +x /app/healthcheck.sh
+
+# =============================================================================
+# Entrypoint script (ensures proper startup order)
+# =============================================================================
+COPY <<'ENTRYPOINT_SCRIPT' /app/entrypoint.sh
+#!/bin/bash
+set -e
+
+echo "========================================"
+echo "Permission Mongo - All-in-One Container"
+echo "========================================"
+echo ""
+echo "Starting services:"
+echo "  - MongoDB on port 27017"
+echo "  - Redis on port 6379"  
+echo "  - PM Server on port 8080"
+echo ""
+
+# Ensure data directories exist with correct permissions
+mkdir -p /data/db /data/redis
+chown -R mongodb:mongodb /data/db 2>/dev/null || true
+
+# Start supervisor (manages all services)
+exec /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisord.conf
+ENTRYPOINT_SCRIPT
+RUN chmod +x /app/entrypoint.sh
+
+# =============================================================================
+# Expose ports
+# =============================================================================
+EXPOSE 8080 27017 6379
+
+# =============================================================================
+# Volumes for persistent data
+# =============================================================================
+VOLUME ["/data/db", "/data/redis", "/app/config"]
+
+# =============================================================================
+# Health check
+# =============================================================================
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD /app/healthcheck.sh
+
+# =============================================================================
+# Start
+# =============================================================================
+ENTRYPOINT ["/app/entrypoint.sh"]

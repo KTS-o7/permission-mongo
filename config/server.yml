@@ -1,0 +1,56 @@
+# Permission Mongo Server Configuration
+version: "1.0"
+
+server:
+  host: "0.0.0.0"
+  port: 8080
+  read_timeout: "30s"
+  write_timeout: "30s"
+
+mongodb:
+  uri: "mongodb://127.0.0.1:27017"
+  database: "permission_mongo"
+  max_pool_size: 100
+  min_pool_size: 10
+
+redis:
+  url: "127.0.0.1:6379"
+  password: ""
+  db: 0
+  pool_size: 10
+
+auth:
+  jwt:
+    algorithm: "HS256"
+    public_key_file: ""
+    issuer: "permission-mongo"
+
+audit:
+  log_reads: false
+  log_writes: true
+  log_failed: true
+  include_changes: true
+  storage:
+    mongodb:
+      enabled: true
+      collection: "_pm_audit"
+      ttl_days: 90
+    webhook:
+      enabled: false
+
+cache:
+  policy_ttl_seconds: 60
+  hierarchy_ttl_seconds: 300
+  schema_ttl_seconds: 60
+
+versioning:
+  cleanup_interval_hours: 24
+  archive:
+    enabled: false
+
+scalability:
+  max_concurrent_requests: 10000
+  max_batch_size: 1000
+  max_aggregation_stages: 20
+  max_result_size: 10000
+  query_memory_limit_mb: 100

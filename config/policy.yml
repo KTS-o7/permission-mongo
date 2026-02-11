@@ -1,0 +1,87 @@
+# Permission Mongo Policy Configuration
+version: "1.0"
+
+# Role definitions with inheritance
+roles:
+  admin:
+    description: "Full system access"
+  
+  manager:
+    description: "Can manage users and documents within their tenant"
+    inherits: ["user"]
+  
+  user:
+    description: "Regular user with limited access"
+    inherits: ["viewer"]
+  
+  viewer:
+    description: "Read-only access"
+
+# Reusable policy templates
+templates:
+  tenant_isolation:
+    admin:
+      actions: [create, read, update, delete]
+    manager:
+      actions: [create, read, update, delete]
+      when: "resource.tenant_id == user.tenant_id"
+    user:
+      actions: [create, read, update]
+      when: "resource.tenant_id == user.tenant_id"
+    viewer:
+      actions: [read]
+      when: "resource.tenant_id == user.tenant_id"
+
+  owner_access:
+    admin:
+      actions: [create, read, update, delete]
+    manager:
+      actions: [create, read, update, delete]
+      when: "resource.tenant_id == user.tenant_id"
+    user:
+      actions: [create, read, update, delete]
+      when: "resource.owner_id == user._id || resource.tenant_id == user.tenant_id"
+    viewer:
+      actions: [read]
+      when: "resource.tenant_id == user.tenant_id"
+
+# Collection-specific policies
+policies:
+  users:
+    admin:
+      actions: [create, read, update, delete]
+    manager:
+      actions: [read, update]
+      when: "resource.tenant_id == user.tenant_id && resource.role != 'admin'"
+      fields:
+        deny_write: ["role", "tenant_id"]
+    user:
+      actions: [read, update]
+      when: "resource._id == user._id"
+      fields:
+        deny_write: ["role", "tenant_id", "email"]
+    viewer:
+      actions: [read]
+      when: "resource.tenant_id == user.tenant_id"
+      fields:
+        deny: ["email"]
+        mask:
+          name: partial
+
+  documents:
+    admin:
+      actions: [create, read, update, delete, restore]
+    manager:
+      actions: [create, read, update, delete, restore]
+      when: "resource.tenant_id == user.tenant_id"
+    user:
+      actions: [create, read, update, delete]
+      when: "resource.owner_id == user._id"
+    viewer:
+      actions: [read]
+      when: "resource.tenant_id == user.tenant_id && resource.status == 'published'"
+
+# Default settings
+defaults:
+  deny_all: true
+  audit_log: true

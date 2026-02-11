@@ -1,0 +1,242 @@
+# Permission Mongo - Hooks Definition
+# Defines pre/post operation hooks with validation and HTTP calls
+
+version: "1.0"
+
+hooks:
+  # ============================================
+  # Users Hooks
+  # ============================================
+  users:
+    pre_create:
+      # Auto-set company_id from JWT
+      - action: set_field
+        field: company_id
+        value: $user.tenant_id
+      
+      # Normalize email to lowercase
+      - action: transform
+        field: email
+        transform: lowercase
+      
+      # Ensure email is unique within company
+      - action: validate_unique
+        fields: [email]
+        scope: [company_id]
+        error: "A user with this email already exists"
+      
+      # Validate manager exists (if specified)
+      - action: validate_ref
+        field: manager_id
+        collection: users
+        optional: true
+        error: "Manager not found"
+    
+    pre_update:
+      # Normalize email if changed
+      - action: transform
+        field: email
+        transform: lowercase
+      
+      # Prevent self-management loop
+      - action: validate
+        condition: $new.manager_id != $doc._id
+        error: "User cannot be their own manager"
+    
+    post_update:
+      # Sync hierarchy when manager changes
+      - action: http
+        condition: $old.manager_id != $new.manager_id
+        method: POST
+        url: "http://localhost:8080/_pm/hierarchy/sync"
+        headers:
+          Content-Type: "application/json"
+        body:
+          user_id: $doc._id
+          manager_id: $new.manager_id
+          tenant_id: $doc.company_id
+        async: false  # Wait for hierarchy sync
+
+  # ============================================
+  # Customers Hooks
+  # ============================================
+  customers:
+    pre_create:
+      # Auto-set company_id from JWT
+      - action: set_field
+        field: company_id
+        value: $user.tenant_id
+      
+      # Normalize email
+      - action: transform
+        field: email
+        transform: lowercase
+    
+    pre_update:
+      - action: transform
+        field: email
+        transform: lowercase
+
+  # ============================================
+  # Products Hooks
+  # ============================================
+  products:
+    pre_create:
+      # Auto-set company_id
+      - action: set_field
+        field: company_id
+        value: $user.tenant_id
+      
+      # Uppercase SKU
+      - action: transform
+        field: sku
+        transform: uppercase
+      
+      # Ensure SKU is unique within company
+      - action: validate_unique
+        fields: [sku]
+        scope: [company_id]
+        error: "A product with this SKU already exists"
+      
+      # Validate cost <= price
+      - action: validate
+        condition: $doc.cost == null || $doc.cost <= $doc.price
+        error: "Cost cannot exceed price"
+    
+    pre_update:
+      # Uppercase SKU if changed
+      - action: transform
+        field: sku
+        transform: uppercase
+      
+      # Validate cost <= price
+      - action: validate
+        condition: $new.cost == null || $new.cost <= $new.price
+        error: "Cost cannot exceed price"
+
+  # ============================================
+  # Orders Hooks
+  # ============================================
+  orders:
+    pre_create:
+      # Auto-set ownership fields
+      - action: set_field
+        field: company_id
+        value: $user.tenant_id
+      
+      - action: set_field
+        field: created_by
+        value: $user.id
+      
+      # Generate order number
+      - action: set_field
+        field: order_number
+        value: $auto.sequence.orders
+      
+      # Validate customer exists
+      - action: validate_ref
+        field: customer_id
+        collection: customers
+        error: "Customer not found"
+      
+      # Validate all products exist
+      - action: validate
+        condition: $doc.items && $doc.items.length > 0
+        error: "Order must have at least one item"
+    
+    post_create:
+      # Notify external system
+      - action: http
+        method: POST
+        url: "${ENV.WEBHOOK_URL}/orders/created"
+        headers:
+          Authorization: "Bearer ${ENV.WEBHOOK_SECRET}"
+          Content-Type: "application/json"
+        body:
+          event: "order.created"
+          order_id: $doc._id
+          order_number: $doc.order_number
+          company_id: $doc.company_id
+          customer_id: $doc.customer_id
+          total: $doc.total
+          created_by: $doc.created_by
+          created_at: $doc.created_at
+        async: true
+        timeout: 5000
+        retry: 3
+    
+    pre_update:
+      # Prevent changing ownership
+      - action: validate
+        condition: |
+          $new.created_by == null || $new.created_by == $old.created_by
+        error: "Cannot change order owner"
+      
+      - action: validate
+        condition: |
+          $new.company_id == null || $new.company_id == $old.company_id
+        error: "Cannot change order company"
+      
+      # Status transition validation
+      - action: validate
+        condition: |
+          !($old.status == "delivered" && $new.status != null && $new.status != "delivered")
+        error: "Cannot change status after delivery"
+      
+      - action: validate
+        condition: |
+          !($old.status == "cancelled" && $new.status != null && $new.status != "cancelled")
+        error: "Cannot change status of cancelled order"
+      
+      # Set shipped_at when status changes to shipped
+      - action: set_field
+        condition: $old.status != "shipped" && $new.status == "shipped"
+        field: shipped_at
+        value: $now
+      
+      # Set delivered_at when status changes to delivered
+      - action: set_field
+        condition: $old.status != "delivered" && $new.status == "delivered"
+        field: delivered_at
+        value: $now
+    
+    post_update:
+      # Notify on status change
+      - action: http
+        condition: $old.status != $new.status
+        method: POST
+        url: "${ENV.WEBHOOK_URL}/orders/status-changed"
+        headers:
+          Authorization: "Bearer ${ENV.WEBHOOK_SECRET}"
+          Content-Type: "application/json"
+        body:
+          event: "order.status_changed"
+          order_id: $doc._id
+          order_number: $doc.order_number
+          old_status: $old.status
+          new_status: $new.status
+          updated_by: $user.id
+          updated_at: $doc.updated_at
+        async: true
+        timeout: 5000
+        retry: 3
+    
+    pre_delete:
+      # Only allow deleting draft orders
+      - action: validate
+        condition: $doc.status == "draft"
+        error: "Only draft orders can be deleted"
+    
+    post_delete:
+      # Notify on deletion
+      - action: http
+        method: POST
+        url: "${ENV.WEBHOOK_URL}/orders/deleted"
+        headers:
+          Authorization: "Bearer ${ENV.WEBHOOK_SECRET}"
+        body:
+          event: "order.deleted"
+          order_id: $doc._id
+          order_number: $doc.order_number
+          deleted_by: $user.id
+        async: true

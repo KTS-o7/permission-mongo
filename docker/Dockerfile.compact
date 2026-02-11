@@ -1,0 +1,141 @@
+# Permission Mongo - All-in-One Container
+# MongoDB 7 + Redis 7 + Permission Mongo Server
+#
+# Build:  docker build -f docker/Dockerfile.compact -t permission-mongo:allinone .
+# Run:    docker run -d -p 8080:8080 permission-mongo:allinone
+
+# =============================================================================
+# Stage 1: Build Go binaries
+# =============================================================================
+FROM --platform=$BUILDPLATFORM golang:1.23-bookworm AS builder
+
+ARG TARGETARCH
+ARG TARGETOS
+
+ENV GOTOOLCHAIN=auto
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
+    -ldflags="-w -s -X main.Version=${VERSION}" \
+    -o pm-server ./cmd/server && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
+    -ldflags="-w -s" \
+    -o pmctl ./cmd/pmctl
+
+# =============================================================================
+# Stage 2: Download MongoDB (use Ubuntu builds which have ARM64 support)
+# =============================================================================
+FROM debian:bookworm-slim AS mongodb-downloader
+
+ARG TARGETARCH
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+    MONGO_VERSION="7.0.15" && \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        MONGO_URL="https://fastdl.mongodb.org/linux/mongodb-linux-aarch64-ubuntu2204-${MONGO_VERSION}.tgz"; \
+    else \
+        MONGO_URL="https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2204-${MONGO_VERSION}.tgz"; \
+    fi && \
+    echo "Downloading MongoDB from: $MONGO_URL" && \
+    curl -fsSL "$MONGO_URL" -o /tmp/mongo.tgz && \
+    tar -xzf /tmp/mongo.tgz -C /tmp && \
+    mv /tmp/mongodb-linux-*/bin/mongod /usr/local/bin/ && \
+    chmod +x /usr/local/bin/mongod && \
+    rm -rf /tmp/*
+
+# =============================================================================
+# Stage 3: Runtime
+# =============================================================================
+FROM debian:bookworm-slim
+
+LABEL maintainer="Permission Mongo" \
+      description="All-in-one: MongoDB 7 + Redis 7 + Permission Mongo Server"
+
+# Install Redis, supervisor and dependencies for MongoDB
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    redis-server \
+    supervisor \
+    curl \
+    ca-certificates \
+    procps \
+    libcurl4 \
+    libssl3 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Create directories
+RUN mkdir -p /data/db /data/redis /app/config /var/log/supervisor /run
+
+# Copy MongoDB from downloader stage
+COPY --from=mongodb-downloader /usr/local/bin/mongod /usr/local/bin/
+
+# Copy Go binaries from builder stage
+COPY --from=builder /build/pm-server /app/
+COPY --from=builder /build/pmctl /app/
+
+# Copy config
+COPY config/ /app/config/
+
+# =============================================================================
+# Supervisor configuration
+# =============================================================================
+RUN cat > /etc/supervisor/conf.d/services.conf << 'EOF'
+[supervisord]
+nodaemon=true
+logfile=/var/log/supervisor/supervisord.log
+pidfile=/run/supervisord.pid
+user=root
+
+[program:mongodb]
+command=/usr/local/bin/mongod --dbpath /data/db --bind_ip 127.0.0.1 --port 27017 --quiet --logpath /var/log/supervisor/mongod.log
+autostart=true
+autorestart=true
+priority=10
+startsecs=5
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0
+
+[program:redis]
+command=/usr/bin/redis-server --bind 127.0.0.1 --port 6379 --dir /data/redis --appendonly yes --loglevel warning
+autostart=true
+autorestart=true
+priority=20
+startsecs=2
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0
+
+[program:pm-server]
+command=/app/pm-server --config /app/config
+autostart=true
+autorestart=true
+priority=30
+startsecs=8
+environment=MONGO_URI="mongodb://127.0.0.1:27017",MONGO_DATABASE="permission_mongo",REDIS_URL="127.0.0.1:6379",PM_DEV_MODE="true",PM_DEV_TENANT_ID="507f1f77bcf86cd799439011"
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0
+EOF
+
+# Healthcheck script
+RUN echo '#!/bin/sh\ncurl -sf http://127.0.0.1:8080/health >/dev/null' > /app/healthcheck.sh && \
+    chmod +x /app/healthcheck.sh
+
+# Only expose API port (MongoDB/Redis are internal)
+EXPOSE 8080
+
+# Data volumes
+VOLUME ["/data/db", "/data/redis", "/app/config"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD /app/healthcheck.sh
+
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/services.conf"]

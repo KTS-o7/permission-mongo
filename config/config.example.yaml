@@ -1,0 +1,69 @@
+# Permission Mongo Configuration Example
+# Copy this file to config.yaml and customize for your environment
+
+server:
+  host: "0.0.0.0"
+  port: 8080
+
+mongodb:
+  uri: "mongodb://localhost:27017"
+  database: "permission_mongo"
+
+redis:
+  addr: "localhost:6379"
+  password: ""
+  db: 0
+
+auth:
+  jwt_secret: "your-secret-key-change-in-production"
+  token_expiry: "24h"
+
+audit:
+  enabled: true
+  collection: "audit_logs"
+
+# Schema definitions
+schemas:
+  - collection: users
+    fields:
+      _id:
+        type: objectId
+        required: true
+      email:
+        type: string
+        required: true
+      name:
+        type: string
+        required: true
+      role:
+        type: string
+        required: true
+      org_id:
+        type: objectId
+        required: true
+      created_at:
+        type: datetime
+        immutable: true
+      salary:
+        type: number
+        sensitive: true
+    permissions:
+      create: "role == 'admin'"
+      read: "role == 'admin' || resource.org_id == user.org_id"
+      update: "role == 'admin' || resource._id == user._id"
+      delete: "role == 'admin'"
+
+# Role definitions
+roles:
+  admin:
+    permissions:
+      "*": "true"
+  
+  manager:
+    permissions:
+      users.read: "resource.org_id == user.org_id"
+      users.update: "resource.org_id == user.org_id && resource.role != 'admin'"
+  
+  viewer:
+    permissions:
+      users.read: "resource._id == user._id || resource.org_id == user.org_id"

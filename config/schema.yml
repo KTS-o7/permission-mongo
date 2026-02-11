@@ -1,0 +1,99 @@
+# Permission Mongo Schema Configuration
+version: "1.0"
+
+settings:
+  default_tenant_field: "tenant_id"
+  default_owner_field: "owner_id"
+  auto_timestamps: true
+  id_type: objectId
+
+collections:
+  # Example users collection
+  users:
+    fields:
+      _id:
+        type: objectId
+        auto: true
+      email:
+        type: string
+        required: true
+        format: email
+      name:
+        type: string
+        required: true
+        min_length: 1
+        max_length: 255
+      role:
+        type: string
+        required: true
+        enum: ["admin", "manager", "user", "viewer"]
+      tenant_id:
+        type: objectId
+        required: true
+      owner_id:
+        type: objectId
+      created_at:
+        type: date
+        auto: true
+        immutable: true
+      updated_at:
+        type: date
+        auto_update: true
+    indexes:
+      - fields: ["email"]
+        unique: true
+      - fields: ["tenant_id", "role"]
+    access:
+      tenant_field: "tenant_id"
+      owner_field: "owner_id"
+    versioning:
+      enabled: true
+      mode: "diff"
+      max_versions: 50
+      retention_days: 90
+
+  # Example documents collection
+  documents:
+    fields:
+      _id:
+        type: objectId
+        required: true
+      title:
+        type: string
+        required: true
+        max_length: 500
+      content:
+        type: string
+      status:
+        type: string
+        enum: ["draft", "published", "archived"]
+        default: "draft"
+      tenant_id:
+        type: objectId
+        required: true
+      owner_id:
+        type: objectId
+        required: true
+      tags:
+        type: array
+        items:
+          type: string
+      created_at:
+        type: date
+        auto: true
+        immutable: true
+      updated_at:
+        type: date
+        auto_update: true
+    indexes:
+      - fields: ["tenant_id", "status"]
+      - fields: ["owner_id"]
+      - fields: ["tags"]
+    access:
+      tenant_field: "tenant_id"
+      owner_field: "owner_id"
+    versioning:
+      enabled: true
+      mode: "full"
+      max_versions: 100
+      retention_days: 365
