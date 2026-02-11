@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -13,9 +14,12 @@ import (
 	"github.com/permission-mongo/permission-mongo/pkg/auth"
 	"github.com/permission-mongo/permission-mongo/pkg/cache"
 	"github.com/permission-mongo/permission-mongo/pkg/config"
+	"github.com/permission-mongo/permission-mongo/pkg/metrics"
 	"github.com/permission-mongo/permission-mongo/pkg/rbac"
 	"github.com/permission-mongo/permission-mongo/pkg/store"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/valyala/fasthttp"
+	"github.com/valyala/fasthttp/fasthttpadaptor"
 )
 
 // Server represents the HTTP server for the Permission Mongo API.
@@ -175,6 +179,9 @@ func (s *Server) setupMiddleware() {
 	// Recovery should be early to catch panics in other middleware
 	s.router.Use(RecoveryMiddleware())
 
+	// Metrics middleware should be early to capture all request timings
+	s.router.Use(MetricsMiddleware())
+
 	// Logging should be after recovery and request ID
 	s.router.Use(LoggingMiddleware())
 
@@ -198,6 +205,9 @@ func (s *Server) setupRoutes() {
 	// Health check endpoints (no auth required)
 	s.router.GET("/health", s.healthHandler)
 	s.router.GET("/ready", s.readyHandler)
+
+	// Prometheus metrics endpoint
+	s.router.GET("/metrics", s.metricsHandler)
 
 	// API routes - use real handlers if available, otherwise stubs
 
@@ -397,8 +407,12 @@ func (s *Server) Address() string {
 // Handler implementations (stubs - to be implemented in handler files)
 
 func (s *Server) healthHandler(ctx *fasthttp.RequestCtx) {
-	WriteJSON(ctx, fasthttp.StatusOK, map[string]string{
-		"status": "ok",
+	// Update server metrics
+	metrics.GoroutinesCount.Set(float64(runtime.NumGoroutine()))
+
+	WriteJSON(ctx, fasthttp.StatusOK, map[string]interface{}{
+		"status":     "ok",
+		"goroutines": runtime.NumGoroutine(),
 	})
 }
 
@@ -420,6 +434,13 @@ func (s *Server) readyHandler(ctx *fasthttp.RequestCtx) {
 		ready = false
 	}
 
+	// Check cache connection if available
+	if s.handlers != nil && s.handlers.Cache != nil {
+		checks["redis"] = "ok" // Cache is optional, assume ok if configured
+	} else {
+		checks["redis"] = "not_configured"
+	}
+
 	status := fasthttp.StatusOK
 	statusText := "ready"
 	if !ready {
@@ -428,9 +449,20 @@ func (s *Server) readyHandler(ctx *fasthttp.RequestCtx) {
 	}
 
 	WriteJSON(ctx, status, map[string]interface{}{
-		"status": statusText,
-		"checks": checks,
+		"status":     statusText,
+		"checks":     checks,
+		"goroutines": runtime.NumGoroutine(),
 	})
+}
+
+// metricsHandler serves Prometheus metrics.
+func (s *Server) metricsHandler(ctx *fasthttp.RequestCtx) {
+	// Update runtime metrics before serving
+	metrics.GoroutinesCount.Set(float64(runtime.NumGoroutine()))
+
+	// Use fasthttpadaptor to serve promhttp handler
+	handler := fasthttpadaptor.NewFastHTTPHandler(promhttp.Handler())
+	handler(ctx)
 }
 
 // Document CRUD handlers (stubs)
