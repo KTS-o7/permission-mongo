@@ -1,0 +1,44 @@
+# Prometheus configuration for Permission Mongo
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: 'permission-mongo'
+
+# Alertmanager configuration (optional)
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []
+
+# Load rules once and periodically evaluate them
+rule_files:
+  - "alerts.yml"
+
+# Scrape configurations
+scrape_configs:
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+    metrics_path: /metrics
+    scheme: http
+
+  # Permission Mongo application
+  # When running the app locally (outside Docker)
+  - job_name: 'permission-mongo-local'
+    static_configs:
+      - targets: ['host.docker.internal:8080']
+    metrics_path: /metrics
+    scheme: http
+    scrape_interval: 5s
+    scrape_timeout: 5s
+
+  # Permission Mongo application (when running in Docker)
+  - job_name: 'permission-mongo'
+    static_configs:
+      - targets: ['permission-mongo:8080']
+    metrics_path: /metrics
+    scheme: http
+    scrape_interval: 5s
+    scrape_timeout: 5s

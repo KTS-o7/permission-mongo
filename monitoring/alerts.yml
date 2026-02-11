@@ -1,0 +1,107 @@
+# Prometheus alerting rules for Permission Mongo
+groups:
+  - name: permission-mongo-alerts
+    rules:
+      # High error rate alert
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High HTTP error rate detected"
+          description: "Error rate is {{ $value | humanizePercentage }} over the last 5 minutes"
+
+      # High latency alert
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))
+          > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High request latency detected"
+          description: "95th percentile latency is {{ $value }}s"
+
+      # Service down alert
+      - alert: ServiceDown
+        expr: up{job="permission-mongo"} == 0 or up{job="permission-mongo-local"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Permission Mongo service is down"
+          description: "The service has been unreachable for more than 1 minute"
+
+      # High goroutine count
+      - alert: HighGoroutineCount
+        expr: goroutines_count > 10000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High goroutine count"
+          description: "Goroutine count is {{ $value }}"
+
+      # MongoDB operation errors
+      - alert: MongoDBErrors
+        expr: rate(mongodb_errors_total[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MongoDB errors detected"
+          description: "MongoDB error rate is {{ $value }}/s"
+
+      # High MongoDB latency
+      - alert: MongoDBHighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(mongodb_operation_duration_seconds_bucket[5m])) by (le, operation))
+          > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High MongoDB latency"
+          description: "95th percentile MongoDB latency is {{ $value }}s"
+
+      # Low cache hit rate
+      - alert: LowCacheHitRate
+        expr: |
+          (
+            sum(rate(cache_hits_total[5m]))
+            /
+            (sum(rate(cache_hits_total[5m])) + sum(rate(cache_misses_total[5m])))
+          ) < 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low cache hit rate"
+          description: "Cache hit rate is {{ $value | humanizePercentage }}"
+
+      # Audit log queue full
+      - alert: AuditQueueBacklog
+        expr: audit_queue_size > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Audit log queue backlog"
+          description: "Audit queue size is {{ $value }}, approaching capacity"
+
+      # Dropped audit logs
+      - alert: AuditLogsDropped
+        expr: rate(audit_logs_dropped_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit logs are being dropped"
+          description: "{{ $value }} audit logs/s are being dropped"
