@@ -29,6 +29,17 @@ const (
 	keySchemaCompiled = "schema:compiled"    // pm:schema:compiled
 )
 
+// Default connection pool configuration for high throughput.
+// These values are tuned for 50K QPS workloads.
+const (
+	DefaultPoolSize     = 500
+	DefaultMinIdleConns = 50
+	DefaultPoolTimeout  = 2 * time.Second
+	DefaultReadTimeout  = 1 * time.Second
+	DefaultWriteTimeout = 1 * time.Second
+	DefaultDialTimeout  = 2 * time.Second
+)
+
 // ErrCacheMiss is returned when a key is not found in the cache.
 var ErrCacheMiss = errors.New("cache miss")
 
@@ -94,14 +105,29 @@ type RedisCacheConfig struct {
 	Password string
 	DB       int
 	Prefix   string
+
+	// Connection pool settings
+	PoolSize     int
+	MinIdleConns int
+	PoolTimeout  time.Duration
+	ReadTimeout  time.Duration
+	WriteTimeout time.Duration
+	DialTimeout  time.Duration
 }
 
 // NewRedisCache creates a new RedisCache with the given configuration.
+// Uses default pool settings optimized for high throughput.
 func NewRedisCache(url, password string, db int) *RedisCache {
 	opts := &redis.Options{
-		Addr:     url,
-		Password: password,
-		DB:       db,
+		Addr:         url,
+		Password:     password,
+		DB:           db,
+		PoolSize:     DefaultPoolSize,
+		MinIdleConns: DefaultMinIdleConns,
+		PoolTimeout:  DefaultPoolTimeout,
+		ReadTimeout:  DefaultReadTimeout,
+		WriteTimeout: DefaultWriteTimeout,
+		DialTimeout:  DefaultDialTimeout,
 	}
 
 	return &RedisCache{
@@ -120,11 +146,49 @@ func NewRedisCacheWithClient(client *redis.Client) *RedisCache {
 }
 
 // NewRedisCacheWithConfig creates a new RedisCache from a config struct.
+// Zero values for pool settings are replaced with defaults.
 func NewRedisCacheWithConfig(cfg RedisCacheConfig) *RedisCache {
+	// Apply defaults for zero values
+	poolSize := cfg.PoolSize
+	if poolSize == 0 {
+		poolSize = DefaultPoolSize
+	}
+
+	minIdleConns := cfg.MinIdleConns
+	if minIdleConns == 0 {
+		minIdleConns = DefaultMinIdleConns
+	}
+
+	poolTimeout := cfg.PoolTimeout
+	if poolTimeout == 0 {
+		poolTimeout = DefaultPoolTimeout
+	}
+
+	readTimeout := cfg.ReadTimeout
+	if readTimeout == 0 {
+		readTimeout = DefaultReadTimeout
+	}
+
+	writeTimeout := cfg.WriteTimeout
+	if writeTimeout == 0 {
+		writeTimeout = DefaultWriteTimeout
+	}
+
+	dialTimeout := cfg.DialTimeout
+	if dialTimeout == 0 {
+		dialTimeout = DefaultDialTimeout
+	}
+
 	opts := &redis.Options{
-		Addr:     cfg.URL,
-		Password: cfg.Password,
-		DB:       cfg.DB,
+		Addr:         cfg.URL,
+		Password:     cfg.Password,
+		DB:           cfg.DB,
+		PoolSize:     poolSize,
+		MinIdleConns: minIdleConns,
+		PoolTimeout:  poolTimeout,
+		ReadTimeout:  readTimeout,
+		WriteTimeout: writeTimeout,
+		DialTimeout:  dialTimeout,
 	}
 
 	prefix := cfg.Prefix
