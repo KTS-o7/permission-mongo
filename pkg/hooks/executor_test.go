@@ -1194,6 +1194,9 @@ func (m *MockStore) Delete(ctx context.Context, collection string, id string) er
 func (m *MockStore) CreateMany(ctx context.Context, collection string, docs []map[string]interface{}) ([]string, error) {
 	return nil, nil
 }
+func (m *MockStore) InsertMany(ctx context.Context, collection string, docs []interface{}) error {
+	return nil
+}
 func (m *MockStore) UpdateMany(ctx context.Context, collection string, filter bson.M, update bson.M) (int64, error) {
 	return 0, nil
 }

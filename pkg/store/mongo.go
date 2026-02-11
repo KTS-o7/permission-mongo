@@ -237,6 +237,26 @@ func (s *MongoStore) Delete(ctx context.Context, collection string, id string) e
 	return nil
 }
 
+// InsertMany inserts multiple documents into the specified collection.
+// This is a lightweight version that accepts []interface{} directly without
+// adding timestamps or generating IDs - suitable for audit logs.
+func (s *MongoStore) InsertMany(ctx context.Context, collection string, docs []interface{}) error {
+	if !s.connected {
+		return ErrNotConnected
+	}
+
+	if len(docs) == 0 {
+		return nil
+	}
+
+	_, err := s.database.Collection(collection).InsertMany(ctx, docs)
+	if err != nil {
+		return fmt.Errorf("failed to insert documents: %w", err)
+	}
+
+	return nil
+}
+
 // CreateMany inserts multiple documents into the specified collection.
 // Returns the inserted document IDs as strings.
 func (s *MongoStore) CreateMany(ctx context.Context, collection string, docs []map[string]interface{}) ([]string, error) {

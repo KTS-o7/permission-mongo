@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/permission-mongo/permission-mongo/pkg/config"
@@ -31,6 +33,14 @@ const (
 	ActionUpdate  = "update"
 	ActionDelete  = "delete"
 	ActionRestore = "restore"
+)
+
+// Default constants for async MongoDB logging.
+const (
+	DefaultLogChannelSize = 10000
+	DefaultMongoWorkers   = 4
+	DefaultBatchSize      = 100
+	DefaultFlushInterval  = 100 * time.Millisecond
 )
 
 // FieldChange represents a change to a single field in a document.
@@ -167,6 +177,12 @@ type Logger struct {
 	started    bool
 	stopped    bool
 	mu         sync.Mutex
+
+	// Async MongoDB logging infrastructure
+	logChan      chan AuditLog  // buffered channel for async logging
+	droppedLogs  int64          // atomic counter for dropped logs when channel full
+	mongoWorkers int            // number of worker goroutines
+	mongoWg      sync.WaitGroup // wait group for mongo workers
 }
 
 // NewLogger creates a new audit logger.
@@ -177,11 +193,14 @@ func NewLogger(cfg *config.AuditFullConfig, mongoStore *store.MongoStore) *Logge
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
-		buffer:  NewAuditBuffer(),
-		stopCh:  make(chan struct{}),
-		doneCh:  make(chan struct{}),
-		started: false,
-		stopped: false,
+		buffer:       NewAuditBuffer(),
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
+		started:      false,
+		stopped:      false,
+		logChan:      make(chan AuditLog, DefaultLogChannelSize),
+		droppedLogs:  0,
+		mongoWorkers: DefaultMongoWorkers,
 	}
 }
 
@@ -194,7 +213,7 @@ func NewLoggerWithHTTPClient(cfg *config.AuditFullConfig, mongoStore *store.Mong
 	return logger
 }
 
-// Start starts background workers (webhook flusher).
+// Start starts background workers (webhook flusher and MongoDB workers).
 func (l *Logger) Start() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -209,6 +228,14 @@ func (l *Logger) Start() {
 	if l.config.Storage.Webhook.Enabled {
 		go l.webhookFlusher()
 	}
+
+	// Start MongoDB workers if MongoDB is enabled
+	if l.config.Storage.MongoDB.Enabled && l.store != nil {
+		for i := 0; i < l.mongoWorkers; i++ {
+			l.mongoWg.Add(1)
+			go l.mongoWorker()
+		}
+	}
 }
 
 // Stop stops background workers and flushes remaining logs.
@@ -221,12 +248,106 @@ func (l *Logger) Stop() {
 	l.stopped = true
 	l.mu.Unlock()
 
-	// Signal stop
+	// Close logChan to signal MongoDB workers to stop
+	// This will cause workers to drain remaining logs and exit
+	close(l.logChan)
+
+	// Wait for MongoDB workers to finish
+	l.mongoWg.Wait()
+
+	// Signal stop for webhook flusher
 	close(l.stopCh)
 
-	// Wait for flusher to finish if webhooks are enabled
+	// Wait for webhook flusher to finish if webhooks are enabled
 	if l.config.Storage.Webhook.Enabled {
 		<-l.doneCh
+	}
+}
+
+// mongoWorker reads from logChan in batches and flushes to MongoDB.
+func (l *Logger) mongoWorker() {
+	defer l.mongoWg.Done()
+
+	batch := make([]AuditLog, 0, DefaultBatchSize)
+	ticker := time.NewTicker(DefaultFlushInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case logEntry, ok := <-l.logChan:
+			if !ok {
+				// Channel closed, flush remaining logs and exit
+				if len(batch) > 0 {
+					l.flushMongoBatch(batch)
+				}
+				return
+			}
+
+			batch = append(batch, logEntry)
+
+			// Flush when batch is full
+			if len(batch) >= DefaultBatchSize {
+				l.flushMongoBatch(batch)
+				batch = make([]AuditLog, 0, DefaultBatchSize)
+			}
+
+		case <-ticker.C:
+			// Flush on timer if there are any logs
+			if len(batch) > 0 {
+				l.flushMongoBatch(batch)
+				batch = make([]AuditLog, 0, DefaultBatchSize)
+			}
+		}
+	}
+}
+
+// flushMongoBatch inserts a batch of logs into MongoDB.
+func (l *Logger) flushMongoBatch(batch []AuditLog) {
+	if len(batch) == 0 {
+		return
+	}
+
+	collection := l.config.Storage.MongoDB.Collection
+	if collection == "" {
+		collection = "_pm_audit"
+	}
+
+	// Convert AuditLog to []interface{} for InsertMany
+	docs := make([]interface{}, len(batch))
+	for i, logEntry := range batch {
+		doc := map[string]interface{}{
+			"tenant_id":   logEntry.TenantID,
+			"user_id":     logEntry.UserID,
+			"user_roles":  logEntry.UserRoles,
+			"action":      logEntry.Action,
+			"collection":  logEntry.Collection,
+			"doc_id":      logEntry.DocID,
+			"doc_version": logEntry.DocVersion,
+			"request_id":  logEntry.RequestID,
+			"ip_address":  logEntry.IPAddress,
+			"user_agent":  logEntry.UserAgent,
+			"timestamp":   logEntry.Timestamp,
+			"latency_ms":  logEntry.LatencyMs,
+			"success":     logEntry.Success,
+		}
+
+		if logEntry.Error != "" {
+			doc["error"] = logEntry.Error
+		}
+
+		if len(logEntry.Changes) > 0 {
+			doc["changes"] = logEntry.Changes
+		}
+
+		docs[i] = doc
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := l.store.InsertMany(ctx, collection, docs); err != nil {
+		// Log error but don't fail - audit logging should not block operations
+		log.Printf("audit: failed to insert batch of %d logs: %v", len(batch), err)
 	}
 }
 
@@ -335,18 +456,22 @@ func (l *Logger) Log(ctx context.Context, event *AuditEvent) error {
 		return ErrInvalidEvent
 	}
 
-	log := l.eventToLog(event)
+	auditLog := l.eventToLog(event)
 
-	// Store in MongoDB if enabled
+	// Store in MongoDB if enabled (async, non-blocking)
 	if l.config.Storage.MongoDB.Enabled {
-		if err := l.storeLog(ctx, log); err != nil {
-			return err
+		select {
+		case l.logChan <- auditLog:
+			// Successfully queued
+		default:
+			// Channel full, increment dropped counter
+			atomic.AddInt64(&l.droppedLogs, 1)
 		}
 	}
 
 	// Add to webhook buffer if enabled
 	if l.config.Storage.Webhook.Enabled {
-		l.buffer.Add(log)
+		l.buffer.Add(auditLog)
 		// Check if we should flush immediately
 		if l.buffer.Len() >= l.config.Storage.Webhook.BatchSize {
 			go l.flushWebhook(context.Background())
@@ -707,6 +832,11 @@ func (l *Logger) GetCollection() string {
 // IsEnabled returns true if any audit storage is enabled.
 func (l *Logger) IsEnabled() bool {
 	return l.config.Storage.MongoDB.Enabled || l.config.Storage.Webhook.Enabled
+}
+
+// DroppedLogs returns the number of logs dropped due to full channel.
+func (l *Logger) DroppedLogs() int64 {
+	return atomic.LoadInt64(&l.droppedLogs)
 }
 
 // interfaceSliceToStringSlice converts []interface{} to []string.
