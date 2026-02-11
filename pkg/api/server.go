@@ -157,6 +157,9 @@ func (s *Server) RegisterHandlers(handlers *Handlers) {
 
 	// Setup routes
 	s.setupRoutes()
+
+	// Build the router for lock-free request handling
+	s.router.Build()
 }
 
 // setupMiddleware configures the middleware chain.

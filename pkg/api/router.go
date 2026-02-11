@@ -5,16 +5,25 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/valyala/fasthttp"
 )
 
 // Router handles HTTP request routing with path parameter support.
+// After Build() is called, Handler() is completely lock-free.
 type Router struct {
-	mu          sync.RWMutex
-	routes      map[string][]*route // method -> routes
-	middlewares []Middleware
-	notFound    fasthttp.RequestHandler
+	// Atomic values for lock-free reads in Handler()
+	routes      atomic.Value // stores map[string][]*route
+	middlewares atomic.Value // stores []Middleware
+	notFound    atomic.Value // stores fasthttp.RequestHandler
+	built       atomic.Bool  // true after Build() is called
+
+	// Mutable fields for registration phase (protected by mu)
+	mu              sync.Mutex
+	pendingRoutes   map[string][]*route
+	pendingMw       []Middleware
+	pendingNotFound fasthttp.RequestHandler
 }
 
 // route represents a single route with its pattern and handler.
@@ -31,28 +40,42 @@ type Middleware func(fasthttp.RequestHandler) fasthttp.RequestHandler
 
 // NewRouter creates a new Router instance.
 func NewRouter() *Router {
-	return &Router{
-		routes:      make(map[string][]*route),
-		middlewares: make([]Middleware, 0),
-		notFound: func(ctx *fasthttp.RequestCtx) {
+	r := &Router{
+		pendingRoutes: make(map[string][]*route),
+		pendingMw:     make([]Middleware, 0),
+		pendingNotFound: func(ctx *fasthttp.RequestCtx) {
 			WriteError(ctx, fasthttp.StatusNotFound, "NOT_FOUND", "route not found")
 		},
 	}
+
+	// Initialize atomic values with empty defaults for safety
+	r.routes.Store(make(map[string][]*route))
+	r.middlewares.Store(make([]Middleware, 0))
+	r.notFound.Store(fasthttp.RequestHandler(func(ctx *fasthttp.RequestCtx) {
+		WriteError(ctx, fasthttp.StatusNotFound, "NOT_FOUND", "route not found")
+	}))
+
+	return r
 }
 
 // Handle registers a handler for a method and pattern.
 // Pattern supports path parameters with :param syntax (e.g., /:collection/:id).
+// Must be called before Build(). Panics if called after Build().
 func (r *Router) Handle(method, pattern string, handler fasthttp.RequestHandler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.built.Load() {
+		panic("router: Handle called after Build()")
+	}
+
 	rt := r.compileRoute(pattern)
 	rt.handler = handler
 
-	if _, ok := r.routes[method]; !ok {
-		r.routes[method] = make([]*route, 0)
+	if _, ok := r.pendingRoutes[method]; !ok {
+		r.pendingRoutes[method] = make([]*route, 0)
 	}
-	r.routes[method] = append(r.routes[method], rt)
+	r.pendingRoutes[method] = append(r.pendingRoutes[method], rt)
 }
 
 // compileRoute compiles a pattern into a route with regex matching.
@@ -95,27 +118,86 @@ func (r *Router) compileRoute(pattern string) *route {
 
 // Use adds middleware to the router.
 // Middleware is applied in the order it's added.
+// Must be called before Build(). Panics if called after Build().
 func (r *Router) Use(mw Middleware) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.middlewares = append(r.middlewares, mw)
+
+	if r.built.Load() {
+		panic("router: Use called after Build()")
+	}
+
+	r.pendingMw = append(r.pendingMw, mw)
 }
 
 // SetNotFound sets the handler for routes that are not found.
+// Must be called before Build(). Panics if called after Build().
 func (r *Router) SetNotFound(handler fasthttp.RequestHandler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.notFound = handler
+
+	if r.built.Load() {
+		panic("router: SetNotFound called after Build()")
+	}
+
+	r.pendingNotFound = handler
+}
+
+// Build finalizes the router configuration and makes it ready for lock-free request handling.
+// After Build() is called, Handle(), Use(), and SetNotFound() will panic.
+// Build() is idempotent - safe to call multiple times.
+func (r *Router) Build() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.buildLocked()
+}
+
+// buildLocked performs the build operation. Caller must hold r.mu.
+func (r *Router) buildLocked() {
+	if r.built.Load() {
+		return // Already built, idempotent
+	}
+
+	// Copy pending routes to atomic value
+	r.routes.Store(r.pendingRoutes)
+
+	// Copy pending middleware to atomic value
+	r.middlewares.Store(r.pendingMw)
+
+	// Copy pending not found handler to atomic value
+	r.notFound.Store(r.pendingNotFound)
+
+	r.built.Store(true)
+}
+
+// ensureBuilt ensures the router is built, building it if necessary.
+// This provides backward compatibility for code that doesn't explicitly call Build().
+func (r *Router) ensureBuilt() {
+	// Fast path: already built (atomic check, completely lock-free)
+	if r.built.Load() {
+		return
+	}
+
+	// Slow path: need to build
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buildLocked()
 }
 
 // Handler implements the fasthttp handler interface.
+// This method is completely lock-free after Build() is called.
+// If Build() hasn't been called yet, it will be called automatically on first request.
 func (r *Router) Handler(ctx *fasthttp.RequestCtx) {
-	r.mu.RLock()
-	routes := r.routes[string(ctx.Method())]
-	middlewares := r.middlewares
-	notFound := r.notFound
-	r.mu.RUnlock()
+	// Auto-build if not built yet (for backward compatibility)
+	r.ensureBuilt()
 
+	// Lock-free atomic loads
+	routesMap := r.routes.Load().(map[string][]*route)
+	middlewares := r.middlewares.Load().([]Middleware)
+	notFound := r.notFound.Load().(fasthttp.RequestHandler)
+
+	routes := routesMap[string(ctx.Method())]
 	path := string(ctx.Path())
 
 	// Build the final handler (with middleware applied to all requests)
