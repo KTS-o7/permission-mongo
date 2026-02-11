@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"regexp"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/permission-mongo/permission-mongo/pkg/auth"
 	"github.com/permission-mongo/permission-mongo/pkg/config"
+	"github.com/permission-mongo/permission-mongo/pkg/logging"
 	"github.com/permission-mongo/permission-mongo/pkg/store"
 	"github.com/permission-mongo/permission-mongo/pkg/version"
 	"go.mongodb.org/mongo-driver/bson"
@@ -142,7 +143,10 @@ func (e *Executor) ExecuteHooks(ctx context.Context, opts *ExecuteOpts) (*HookRe
 				conditionMet, err := e.evaluateCondition(action.GetCondition(), hookCtx)
 				if err != nil {
 					// Log condition evaluation error but continue
-					log.Printf("Warning: condition evaluation failed for hook: %v", err)
+					logging.Warn("Condition evaluation failed for hook",
+						slog.String("condition", action.GetCondition()),
+						slog.String("error", err.Error()),
+					)
 					continue
 				}
 				if !conditionMet {
@@ -426,7 +430,10 @@ func (e *Executor) executeHTTP(ctx context.Context, action *config.HookAction, h
 			if err := e.doHTTPRequest(context.Background(), action, hookCtx); err != nil {
 				switch action.GetOnError() {
 				case config.OnErrorLog:
-					log.Printf("Async HTTP hook failed: %v", err)
+					logging.Error("Async HTTP hook failed",
+						slog.String("url", action.URL),
+						slog.String("error", err.Error()),
+					)
 				case config.OnErrorIgnore:
 					// Do nothing
 				}

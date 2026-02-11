@@ -4,7 +4,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"log"
 	"net"
 	"runtime"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/permission-mongo/permission-mongo/pkg/auth"
 	"github.com/permission-mongo/permission-mongo/pkg/cache"
 	"github.com/permission-mongo/permission-mongo/pkg/config"
+	"github.com/permission-mongo/permission-mongo/pkg/logging"
 	"github.com/permission-mongo/permission-mongo/pkg/metrics"
 	"github.com/permission-mongo/permission-mongo/pkg/rbac"
 	"github.com/permission-mongo/permission-mongo/pkg/store"
@@ -146,7 +146,7 @@ func WithDevMode(tenantID string) ServerOption {
 	return func(s *Server) {
 		s.devMode = true
 		s.devTenantID = tenantID
-		log.Println("WARNING: Dev mode enabled - authentication is bypassed!")
+		logging.Warn("Dev mode enabled - authentication is bypassed!", logging.ServerStart("", true)...)
 	}
 }
 
@@ -291,7 +291,7 @@ func (s *Server) Start() error {
 	}
 	s.listener = ln
 
-	log.Printf("Server starting on %s", addr)
+	logging.Info("Server starting", logging.ServerStart(addr, s.devMode)...)
 
 	// Start serving in a goroutine
 	errChan := make(chan error, 1)
@@ -315,7 +315,7 @@ func (s *Server) Start() error {
 		return fmt.Errorf("server failed to start: %w", err)
 	case <-time.After(100 * time.Millisecond):
 		// Server started successfully
-		log.Printf("Server is ready and listening on %s", addr)
+		logging.Info("Server is ready and listening", logging.ServerStart(addr, s.devMode)...)
 		return nil
 	}
 }
@@ -332,7 +332,7 @@ func (s *Server) StartBlocking() error {
 
 	addr := fmt.Sprintf("%s:%d", s.config.Server.Host, s.config.Server.Port)
 
-	log.Printf("Server starting on %s", addr)
+	logging.Info("Server starting (blocking)", logging.ServerStart(addr, s.devMode)...)
 
 	// This blocks until the server shuts down
 	err := s.httpServer.ListenAndServe(addr)
@@ -355,7 +355,7 @@ func (s *Server) Shutdown() error {
 	}
 	s.mu.Unlock()
 
-	log.Println("Server shutting down...")
+	logging.Info("Server shutting down", logging.ServerShutdown("graceful")...)
 
 	// Signal shutdown
 	close(s.shutdown)
@@ -377,7 +377,7 @@ func (s *Server) Shutdown() error {
 	s.running = false
 	s.mu.Unlock()
 
-	log.Println("Server shutdown complete")
+	logging.Info("Server shutdown complete", logging.ServerShutdown("complete")...)
 	return nil
 }
 

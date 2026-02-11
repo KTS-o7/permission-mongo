@@ -5,13 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"log"
+	"log/slog"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/permission-mongo/permission-mongo/pkg/auth"
+	"github.com/permission-mongo/permission-mongo/pkg/logging"
 	"github.com/permission-mongo/permission-mongo/pkg/metrics"
 	"github.com/valyala/fasthttp"
 )
@@ -147,24 +148,24 @@ func LoggingMiddleware() Middleware {
 			userAgent := string(ctx.Request.Header.UserAgent())
 			clientIP := ctx.RemoteIP().String()
 
-			// Log based on status code
-			logMsg := fmt.Sprintf(
-				"[%s] %s %s - %d (%v) - IP: %s - UA: %s",
-				requestID,
-				method,
-				path,
-				status,
-				duration,
-				clientIP,
-				userAgent,
-			)
+			// Build structured log attributes
+			attrs := []any{
+				slog.String("request_id", requestID),
+				slog.String("method", method),
+				slog.String("path", path),
+				slog.Int("status", status),
+				slog.Duration("duration", duration),
+				slog.String("client_ip", clientIP),
+				slog.String("user_agent", userAgent),
+			}
 
+			// Log based on status code
 			if status >= 500 {
-				log.Printf("ERROR: %s", logMsg)
+				logging.Error("HTTP request completed", attrs...)
 			} else if status >= 400 {
-				log.Printf("WARN: %s", logMsg)
+				logging.Warn("HTTP request completed", attrs...)
 			} else {
-				log.Printf("INFO: %s", logMsg)
+				logging.Info("HTTP request completed", attrs...)
 			}
 		}
 	}
@@ -293,7 +294,11 @@ func RecoveryMiddleware() Middleware {
 				if r := recover(); r != nil {
 					requestID := GetRequestID(ctx)
 					stack := string(debug.Stack())
-					log.Printf("PANIC: [%s] %v\n%s", requestID, r, stack)
+					logging.Error("Panic recovered",
+						slog.String("request_id", requestID),
+						slog.Any("panic", r),
+						slog.String("stack", stack),
+					)
 					WriteInternalError(ctx, "internal server error")
 				}
 			}()

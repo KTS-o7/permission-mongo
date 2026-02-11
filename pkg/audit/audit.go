@@ -7,13 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/permission-mongo/permission-mongo/pkg/config"
+	"github.com/permission-mongo/permission-mongo/pkg/logging"
 	"github.com/permission-mongo/permission-mongo/pkg/store"
 	"go.mongodb.org/mongo-driver/bson"
 )
@@ -347,7 +348,10 @@ func (l *Logger) flushMongoBatch(batch []AuditLog) {
 
 	if err := l.store.InsertMany(ctx, collection, docs); err != nil {
 		// Log error but don't fail - audit logging should not block operations
-		log.Printf("audit: failed to insert batch of %d logs: %v", len(batch), err)
+		logging.Error("Failed to insert audit log batch",
+			slog.Int("batch_size", len(batch)),
+			slog.String("error", err.Error()),
+		)
 	}
 }
 
